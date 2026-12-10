@@ -60,7 +60,7 @@ Add to your MCP client configuration:
 The server speaks MCP over **stdio** by default. `--http` serves **Streamable HTTP** instead:
 
 ```bash
-xquery-mcp --http                                  # http://127.0.0.1:3001
+xquery-mcp --http                                  # http://127.0.0.1:3001 (xslt-mcp uses 3002, so both can run)
 xquery-mcp --http --urls http://127.0.0.1:8080
 ```
 
@@ -82,13 +82,21 @@ a request whose `Origin` header names any other host (HTTP 403). This prevents D
 | `--timeout <seconds>` | Stop a query that runs longer than this. Default 30. |
 | `--corpus <dir>` | Load the spec corpus from `<dir>` instead of the embedded copy. `--spec-path` and the `XQUERY_SPEC_PATH` variable do the same. |
 
+An option the server does not know is ignored, with one warning line on stderr
+(`unknown option X ignored`). A bad value for a known option (for example `--timeout x`) stops
+the server with exit code 2.
+
 ### File and network access
 
 The run tools (`xquery_evaluate`, `xquery_run`, `xquery_test`, `xpath_evaluate`, and
 `xquery_compile` / `xquery_validate` for module imports) **refuse every file and network read by
 default**: `fn:doc`, `fn:doc-available`, `fn:unparsed-text` and its variants, `fn:collection`,
-`fn:json-doc`, module imports by location, and schema location hints. A refused read is error
-`XMCP0003`. Input given inline with `inputXml` always works.
+`fn:json-doc`, module imports by location, and schema location hints. Input given inline with
+`inputXml` always works.
+
+A refused read normally comes back with the engine's own error code (`FODC0002` for `fn:doc`,
+`FOUT1170` for `fn:unparsed-text`, `XQST0059` for a module import), and the message tells how to
+allow it. A refusal that has no engine code is error `XMCP0007`.
 
 `--allow-root <dir>` admits reads under that folder only; the engine compares canonical paths, so
 a symbolic link that points out of the folder is refused. `--allow-network` admits `http:` and
@@ -112,6 +120,16 @@ The run, validate, lookup, search and list tools take an optional `version`: `"1
 - Lookups give the version that added each entry (`since:`). A lookup of an entry newer than the
   requested version says `not in XQuery <version> (added in <since>)`. Search and list tools leave
   such entries out.
+
+`xpath_evaluate` uses the XPath numbering: `"2.0"` (XPath 2.0, the level of XQuery 1.0),
+`"3.0"`, `"3.1"`, or `"4.0"` (XPath 4.0 draft). It refuses `"1.0"` with `XMCP0006`: XPath 1.0
+cannot be checked, because its type system and function library differ from XPath 2.0, not only
+its syntax. Its messages use the XPath numbering, for example
+`string concatenation operator (||) is not in XPath 2.0 (added in XPath 3.0)`.
+
+XQuery Update Facility entries carry the Update Facility version (`since: XQuery Update
+Facility 1.0`). The XQuery version does not filter them, and the check does not reject update
+expressions because of the XQuery version.
 
 The check reads the engine's own parse tree. It knows the syntax each version added (for
 example `group by`, `switch`, `try`/`catch`, `||` and `!` in 3.0; maps, arrays, `?` lookups,
@@ -172,7 +190,7 @@ change while the server runs. `tools/list` is sorted by name.
 ### Utilities
 | Tool | Description |
 |------|-------------|
-| `xml_validate_schema` | Validate XML against an XSD schema |
+| `xml_validate_schema` | Validate XML against an XSD schema given inline (it does not fetch included or imported schemas, or DTDs) |
 | `xml_format` | Pretty-print XML |
 
 ## How It Works
@@ -255,7 +273,7 @@ The spec reference files were AI-generated from the W3C XQuery 3.1, XPath 3.1, a
 2. Add or edit files in `spec/` — follow the existing YAML frontmatter + Markdown format
 3. Submit a PR
 
-The only requirements are: the `name`, `category`, and `since` frontmatter fields must be present, and the content should be accurate to the W3C spec. If you're unsure about a detail, include a note and link to the relevant spec section — an incomplete-but-honest entry is better than a confident-but-wrong one.
+The only requirements are: the `name`, `category`, and `since` frontmatter fields must be present (`since` is the XQuery version that added the entry; an entry from another specification adds `spec:`, for example `spec: xquf` with the Update Facility version in `since`), and the content should be accurate to the W3C spec. If you're unsure about a detail, include a note and link to the relevant spec section — an incomplete-but-honest entry is better than a confident-but-wrong one.
 
 ## License
 

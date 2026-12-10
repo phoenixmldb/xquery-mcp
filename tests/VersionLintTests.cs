@@ -141,4 +141,43 @@ public class VersionLintTests
     [InlineData("1", null)]
     public void PrologVersion_IsRead(string query, string? expected) =>
         Assert.Equal(expected, VersionLint.PrologVersion(query));
+
+    [Fact]
+    public async Task XPath_UsesXPathNumbering()
+    {
+        var json = await ExecutionTools.EvaluateXPath(T.Index, T.Access, "'a' || 'b'", "<r/>", version: "2.0");
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
+        Assert.Contains("string concatenation operator (||) is not in XPath 2.0 (added in XPath 3.0)",
+            doc.RootElement.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()));
+    }
+
+    [Fact]
+    public async Task XPath_31_AcceptsMaps()
+    {
+        var json = await ExecutionTools.EvaluateXPath(T.Index, T.Access, "map { 1: 2 }?1", "<r/>", version: "3.1");
+        using var doc = JsonDocument.Parse(json);
+        Assert.False(doc.RootElement.TryGetProperty("warnings", out _), json);
+    }
+
+    [Theory]
+    [InlineData("1.0")]
+    [InlineData("1.5")]
+    public async Task XPath_RefusesVersionItCannotCheck(string version)
+    {
+        var json = await ExecutionTools.EvaluateXPath(T.Index, T.Access, "1", "<r/>", version: version);
+        var error = Assert.Single(Errors(json));
+        Assert.Equal("XMCP0006", error.GetProperty("code").GetString());
+        if (version == "1.0")
+            Assert.Contains("XPath 1.0 cannot be checked", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Validate_UpdateFacilitySyntax_IsNotRejectedByXQueryVersion()
+    {
+        var json = ExecutionTools.Validate(T.Index, T.Access,
+            "xquery version \"1.0\"; copy $c := <a><b/></a> modify (delete node $c/b, rename node $c as 'z') return $c");
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
+    }
 }

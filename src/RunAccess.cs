@@ -70,9 +70,12 @@ public sealed class RunAccess
         return b.Build();
     }
 
+    /// <summary>The hint added to an engine error that a refused read caused.</summary>
+    public string DeniedHint =>
+        "This server reads no files and no network resources unless it is started with --allow-root <dir> " +
+        "(files under that folder) or --allow-network (http and https). Pass the document inline with inputXml instead.";
+
     /// <summary>The message for a refused read.</summary>
     public string DeniedMessage(string uri) =>
-        $"Access to '{uri}' is refused. The server reads no files and no network resources unless it is " +
-        "started with --allow-root <dir> (files under that folder) or --allow-network (http and https). " +
-        "Pass the document inline with inputXml instead.";
+        $"Access to '{uri}' is refused. {DeniedHint}";
 }

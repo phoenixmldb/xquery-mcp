@@ -31,15 +31,19 @@ public sealed class ServerOptions
     public string? CorpusPath { get; private set; }
 
     private readonly List<string> _allowRoots = [];
+    private readonly List<string> _warnings = [];
+
+    /// <summary>One line per argument that was ignored, for stderr.</summary>
+    public IReadOnlyList<string> Warnings => _warnings;
 
     /// <summary>The URLs the HTTP transport binds to.</summary>
     public string EffectiveUrls => Urls ?? DefaultUrl;
 
     /// <summary>
-    /// Parses the command line. Unknown arguments are left for the host builder (configuration
-    /// switches such as <c>--Logging:LogLevel:Default=Debug</c>).
+    /// Parses the command line. An unknown argument is ignored with a line in <see cref="Warnings"/>;
+    /// a bad value for a known option is an error.
     /// </summary>
-    /// <exception cref="ArgumentException">An option is malformed.</exception>
+    /// <exception cref="ArgumentException">A known option has a missing or bad value.</exception>
     public static ServerOptions Parse(IReadOnlyList<string> args)
     {
         ArgumentNullException.ThrowIfNull(args);
@@ -76,6 +80,11 @@ public sealed class ServerOptions
                 case "--corpus":
                 case "--spec-path":
                     o.CorpusPath = Value(args[i]);
+                    break;
+                default:
+                    // An option this version does not know must not stop the server: older and
+                    // newer client configurations keep working.
+                    o._warnings.Add($"unknown option {args[i]} ignored");
                     break;
             }
         }

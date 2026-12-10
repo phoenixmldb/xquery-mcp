@@ -230,15 +230,16 @@ public static class ExecutionTools
         RunAccess access,
         [Description("XPath expression to evaluate")] string xpath,
         [Description("XML document to evaluate against")] string xml,
-        [Description("Optional language version: \"1.0\", \"3.0\", \"3.1\" or \"4.0\", on the XQuery numbering " +
-            "(\"1.0\" is the XQuery 1.0 / XPath 2.0 level). Without it, no version check is made.")] string? version = null,
+        [Description("Optional XPath version, on the XPath numbering: \"2.0\" (XPath 2.0, the level of XQuery 1.0), " +
+            "\"3.0\" (XPath 3.0), \"3.1\" (XPath 3.1) or \"4.0\" (XPath 4.0 draft). \"1.0\" is refused (XMCP0006): " +
+            "XPath 1.0 cannot be checked. Without a version, no check is made.")] string? version = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(index);
         ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(xpath);
 
-        var check = VersionLint.Check(xpath, version, index);
+        var check = VersionLint.Check(xpath, version, index, xpath: true);
         if (QueryRunner.CheckVersion(check) is { } badVersion)
             return badVersion;
 

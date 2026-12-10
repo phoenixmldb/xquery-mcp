@@ -317,6 +317,18 @@ public class ServerOptionsTests
     public void IsLoopbackOnly(string url, bool expected) => Assert.Equal(expected, ServerOptions.IsLoopbackOnly(url));
 
     [Fact]
+    public void UnknownOption_IsIgnoredWithWarning()
+    {
+        var o = ServerOptions.Parse(["--some-old-flag", "--timeout", "5"]);
+        Assert.Equal(TimeSpan.FromSeconds(5), o.Timeout);
+        Assert.Equal(["unknown option --some-old-flag ignored"], o.Warnings);
+    }
+
+    [Fact]
+    public void BadValueForKnownOption_IsError() =>
+        Assert.Throws<ArgumentException>(() => ServerOptions.Parse(["--timeout", "x"]));
+
+    [Fact]
     public void UrlsWithoutHttp_IsRejected() =>
         Assert.Throws<ArgumentException>(() => ServerOptions.Parse(["--urls", "http://127.0.0.1:1"]));
 

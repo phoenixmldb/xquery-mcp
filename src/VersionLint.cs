@@ -46,14 +46,47 @@ public sealed record VersionFinding(string Feature, string Since, int? Line, int
 }
 
 /// <summary>The outcome of a version check.</summary>
-/// <param name="Version">The declared version, or null when nothing declares one (no check is made).</param>
+/// <param name="Version">The declared version on the XQuery numbering, or null when nothing declares one (no check is made).</param>
 /// <param name="Source">"parameter" or "prolog".</param>
 /// <param name="Findings">Features newer than <paramref name="Version"/>.</param>
 /// <param name="Error">Set when the version parameter is not a known version.</param>
-public sealed record VersionCheck(string? Version, string? Source, IReadOnlyList<VersionFinding> Findings, string? Error)
+/// <param name="XPath">True when the check is for an XPath expression: messages then use the XPath numbering.</param>
+public sealed record VersionCheck(string? Version, string? Source, IReadOnlyList<VersionFinding> Findings, string? Error, bool XPath = false)
 {
-    public IReadOnlyList<string> Warnings() =>
-        Version is null ? [] : Findings.Select(f => f.Message(Version)).ToArray();
+    public IReadOnlyList<string> Warnings() => Findings.Select(Message).ToArray();
+
+    /// <summary>The message for one finding, on the numbering of the checked language.</summary>
+    public string Message(VersionFinding finding)
+    {
+        ArgumentNullException.ThrowIfNull(finding);
+        if (Version is null)
+            return finding.Feature;
+        if (!XPath)
+            return finding.Message(Version);
+        return $"{finding.Feature} is not in XPath {XPathVersions.FromXQuery(Version)} (added in XPath {XPathVersions.FromXQuery(finding.Since)})";
+    }
+}
+
+/// <summary>
+/// The XPath versions <c>xpath_evaluate</c> accepts, and their XQuery counterparts. XPath 2.0
+/// is the XPath of XQuery 1.0; from 3.0 the two languages share version numbers. XPath 1.0 is
+/// not accepted: it is not a subset the lint can check (its type system and function library
+/// differ from XPath 2.0, not only its syntax).
+/// </summary>
+public static class XPathVersions
+{
+    public static IReadOnlyList<string> Known { get; } = ["2.0", "3.0", "3.1", "4.0"];
+
+    /// <summary>The XQuery version with the same feature set, or null for an unknown XPath version.</summary>
+    public static string? ToXQuery(string xpathVersion) => xpathVersion switch
+    {
+        "2.0" => "1.0",
+        "3.0" or "3.1" or "4.0" => xpathVersion,
+        _ => null,
+    };
+
+    /// <summary>The XPath version with the same feature set as an XQuery version.</summary>
+    public static string FromXQuery(string xqueryVersion) => xqueryVersion == "1.0" ? "2.0" : xqueryVersion;
 }
 
 /// <summary>
@@ -131,10 +164,13 @@ public static class VersionLint
     }
 
     /// <summary>Resolves the declared version and lists the features newer than it.</summary>
-    public static VersionCheck Check(string query, string? version, SpecIndex index)
+    public static VersionCheck Check(string query, string? version, SpecIndex index, bool xpath = false)
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(index);
+
+        if (xpath)
+            return CheckXPath(query, version, index);
 
         string? declared;
         string? source;
@@ -158,6 +194,25 @@ public static class VersionLint
         return new VersionCheck(declared, source, Detect(query, index)
             .Where(f => XQueryVersions.IsNewer(f.Since, declared))
             .ToArray(), null);
+    }
+
+    private static VersionCheck CheckXPath(string expression, string? version, SpecIndex index)
+    {
+        // XPath has no prolog: only the argument declares a version.
+        if (string.IsNullOrWhiteSpace(version))
+            return new VersionCheck(null, null, [], null, XPath: true);
+        var v = version.Trim();
+        if (v == "1.0")
+            return new VersionCheck(null, "parameter", [],
+                "XPath 1.0 cannot be checked: its type system and function library differ from XPath 2.0 and later, " +
+                $"so this server checks only {string.Join(", ", XPathVersions.Known)}.", XPath: true);
+        var declared = XPathVersions.ToXQuery(v);
+        if (declared is null)
+            return new VersionCheck(null, "parameter", [],
+                $"Unknown XPath version '{version}'. Use one of: {string.Join(", ", XPathVersions.Known)}.", XPath: true);
+        return new VersionCheck(declared, "parameter", Detect(expression, index)
+            .Where(f => XQueryVersions.IsNewer(f.Since, declared))
+            .ToArray(), null, XPath: true);
     }
 
     /// <summary>Every versioned feature the query uses, first occurrence of each.</summary>

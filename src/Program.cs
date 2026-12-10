@@ -14,6 +14,9 @@ catch (ArgumentException ex)
     return 2;
 }
 
+foreach (var warning in options.Warnings)
+    await Console.Error.WriteLineAsync($"[xquery-mcp] {warning}");
+
 // The spec corpus: the embedded copy, unless --corpus (or XQUERY_SPEC_PATH) names a folder.
 SpecIndex index;
 if (options.CorpusPath != null)

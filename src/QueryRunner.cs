@@ -15,7 +15,7 @@ internal static class QueryRunner
 {
     internal const string UnknownHandle = "XMCP0001";
     internal const string BadVariables = "XMCP0002";
-    internal const string AccessRefused = "XMCP0003";
+    internal const string AccessRefused = "XMCP0007";
     internal const string TimedOut = "XMCP0004";
     internal const string NewerThanVersion = "XMCP0005";
     internal const string UnknownVersion = "XMCP0006";
@@ -52,7 +52,7 @@ internal static class QueryRunner
             ? []
             : check.Findings.Select(f => new QueryError(
                 NewerThanVersion,
-                f.Message(check.Version),
+                check.Message(f),
                 f.Line,
                 f.Column,
                 XQueryErrorMapper.SourceSnippet(query, f.Line))).ToArray();
@@ -70,7 +70,9 @@ internal static class QueryRunner
         {
             var compile = Engine(access).Compile(query, new CompilationOptions(), cancellationToken);
             if (!compile.Success)
-                return (Serialize(QueryResult.Failure(XQueryErrorMapper.AnalysisErrorsToQueryErrors(compile.Errors, query))), null);
+                return (Serialize(QueryResult.Failure(XQueryErrorMapper.AnalysisErrorsToQueryErrors(compile.Errors, query)
+                    .Select(e => IsPolicyRefusal(e.Message) ? e with { Message = e.Message + " " + access.DeniedHint } : e)
+                    .ToArray())), null);
             return (null, compile);
         }
         catch (PhoenixmlDb.XQuery.Parser.XQueryParseException parseEx)
@@ -80,6 +82,10 @@ internal static class QueryRunner
         catch (ResourceAccessDeniedException ex)
         {
             return (Fail(AccessRefused, access.DeniedMessage(ex.Uri)), null);
+        }
+        catch (XQueryRuntimeException ex)
+        {
+            return (Fail(ex.ErrorCode, WithHint(ex, access)), null);
         }
     }
 
@@ -150,19 +156,30 @@ internal static class QueryRunner
                 $"The query did not finish in {access.Timeout.TotalSeconds:0} seconds and was stopped. " +
                 "The server operator sets the limit with --timeout <seconds>.");
         }
-        catch (Exception ex) when (FindDenied(ex) is { } denied)
+        catch (ResourceAccessDeniedException denied)
         {
+            // A refusal with no engine error code of its own.
             return Fail(AccessRefused, access.DeniedMessage(denied.Uri));
         }
         catch (XQueryRuntimeException ex)
         {
-            return Fail(ex.ErrorCode, ex.Message);
+            return Fail(ex.ErrorCode, WithHint(ex, access));
         }
         catch (PhoenixmlDb.XQuery.Functions.XQueryException ex)
         {
-            return Fail(ex.ErrorCode, ex.Message);
+            return Fail(ex.ErrorCode, WithHint(ex, access));
         }
     }
+
+    /// <summary>
+    /// The engine reports most refusals with its own code (FODC0002 for fn:doc, FOUT1170 for
+    /// fn:unparsed-text, XQST0059 for a module import). The code stays; the message gets the hint.
+    /// </summary>
+    private static string WithHint(Exception ex, RunAccess access) =>
+        FindDenied(ex) != null || IsPolicyRefusal(ex.Message) ? ex.Message + " " + access.DeniedHint : ex.Message;
+
+    private static bool IsPolicyRefusal(string? message) =>
+        message != null && message.Contains("Resource policy denied", StringComparison.Ordinal);
 
     private static ResourceAccessDeniedException? FindDenied(Exception? ex)
     {

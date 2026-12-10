@@ -42,7 +42,35 @@ public sealed class RunAccessTests : IDisposable
         var json = await ExecutionTools.Evaluate(T.Index, T.Access, $"doc('{Uri(file)}')/r/string()");
         var (ok, _, code) = Read(json);
         Assert.False(ok, json);
-        Assert.Equal("XMCP0003", code);
+        // The engine's own code stays; the message tells how to allow the read.
+        Assert.Equal("FODC0002", code);
+        Assert.Contains("--allow-root", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ModuleImportByLocation_IsRefused_ByDefault_WithHint()
+    {
+        var module = Path.Combine(_root, "m.xqm");
+        File.WriteAllText(module, "module namespace m = 'urn:m'; declare function m:f() { 1 };");
+        var json = ExecutionTools.Validate(T.Index, T.Access, $"import module namespace m = 'urn:m' at '{Uri(module)}'; m:f()");
+        Assert.False(Read(json).Ok, json);
+        Assert.Contains("--allow-root", json, StringComparison.Ordinal);
+
+        var allowed = ExecutionTools.Validate(T.Index, new RunAccess([_root], false, TimeSpan.FromSeconds(30)),
+            $"import module namespace m = 'urn:m' at '{Uri(module)}'; m:f()");
+        Assert.True(Read(allowed).Ok, allowed);
+    }
+
+    [Fact]
+    public async Task RefusalWithoutEngineCode_IsXmcp0007()
+    {
+        var json = await QueryRunner.ExecuteAsync(
+            _ => throw new PhoenixmlDb.XQuery.Security.ResourceAccessDeniedException(
+                "file:///x", PhoenixmlDb.XQuery.Security.ResourceAccessKind.ReadDocument, "test"),
+            T.Access, [], CancellationToken.None);
+        var (ok, _, code) = Read(json);
+        Assert.False(ok);
+        Assert.Equal("XMCP0007", code);
         Assert.Contains("--allow-root", json, StringComparison.Ordinal);
     }
 
