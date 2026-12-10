@@ -2,6 +2,8 @@
 
 An MCP server for XQuery — spec reference lookup, query validation, and XQuery/XPath execution powered by the [PhoenixmlDb](https://github.com/phoenixmldb) engine.
 
+<!-- mcp-name: io.github.phoenixmldb/xquery-mcp -->
+
 ## Install
 
 ### Option 1: Self-contained binary (no .NET required)

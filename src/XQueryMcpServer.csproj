@@ -5,9 +5,12 @@
     <AssemblyName>xquery-mcp-server</AssemblyName>
     <RootNamespace>XQueryMcpServer</RootNamespace>
     <Description>MCP server providing XQuery spec reference lookup and XQuery/XPath execution</Description>
-    <Version>3.3.1</Version>
-    <PackageReleaseNotes>Streamable HTTP transport (--http) beside stdio: 2026-07-28 clients are served statelessly and initialize clients keep sessions on the same URL; loopback by default, with Host and Origin checks. Run tools refuse file and network reads unless the server starts with --allow-root or --allow-network, and stop at --timeout (default 30 s) or on cancellation. Optional version argument: xquery_validate rejects features newer than the declared XQuery version, run tools warn, lookups and lists filter. Corrected since values in the spec corpus. Exact-first name lookups with fuzzy results marked. Cache hints on list results; tool annotations on every tool. See README.md.</PackageReleaseNotes>
+    <Version>3.3.2</Version>
+    <PackageReleaseNotes>3.3.2: Listed in the MCP Registry as io.github.phoenixmldb/xquery-mcp; NuGet MCP server package type. 3.3.1: Streamable HTTP transport (--http) beside stdio: 2026-07-28 clients are served statelessly and initialize clients keep sessions on the same URL; loopback by default, with Host and Origin checks. Run tools refuse file and network reads unless the server starts with --allow-root or --allow-network, and stop at --timeout (default 30 s) or on cancellation. Optional version argument: xquery_validate rejects features newer than the declared XQuery version, run tools warn, lookups and lists filter. Corrected since values in the spec corpus. Exact-first name lookups with fuzzy results marked. Cache hints on list results; tool annotations on every tool. See README.md.</PackageReleaseNotes>
     <PackAsTool>true</PackAsTool>
+    <!-- A .NET tool that is an MCP server. NuGet.org lists McpServer packages as MCP servers and
+         reads .mcp/server.json from them. -->
+    <PackageType>DotnetTool;McpServer</PackageType>
     <ToolCommandName>xquery-mcp</ToolCommandName>
     <PackageId>xquery-mcp</PackageId>
     <PackageTags>xquery;mcp;model-context-protocol;xml;spec;ai</PackageTags>
@@ -29,7 +32,25 @@
 
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="/" />
+    <!-- The MCP Registry entry. The same file that mcp-publisher publishes from the repository
+         root, so the package and the registry cannot describe different servers. -->
+    <None Include="../server.json" Pack="true" PackagePath="/.mcp/" />
   </ItemGroup>
+
+  <!-- server.json must name the version being packed, at the top level and in every package
+       entry. A release tag sets PackageVersion; scripts/server-json.sh set writes the same
+       version into server.json before CI packs. Without that step the package would carry a
+       registry entry for another version, so pack stops here. -->
+  <Target Name="CheckMcpServerJsonVersion" BeforeTargets="GenerateNuspec">
+    <PropertyGroup>
+      <_McpServerJson>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../server.json'))</_McpServerJson>
+      <_McpServerJsonOther>$([System.Text.RegularExpressions.Regex]::Replace($(_McpServerJson), '"version"\s*:\s*"$([System.Text.RegularExpressions.Regex]::Escape($(PackageVersion)))"', ''))</_McpServerJsonOther>
+    </PropertyGroup>
+    <Error Condition="!$(_McpServerJson.Contains('&quot;version&quot;'))"
+           Text="server.json has no version field." />
+    <Error Condition="$(_McpServerJsonOther.Contains('&quot;version&quot;'))"
+           Text="server.json names a version other than the package version $(PackageVersion). Run scripts/server-json.sh set $(PackageVersion) first." />
+  </Target>
 
   <ItemGroup>
     <EmbeddedResource Include="../spec/concepts/**/*.md" />

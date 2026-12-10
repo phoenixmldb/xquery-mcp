@@ -1,5 +1,13 @@
 # xquery-mcp release notes
 
+## 3.3.2
+
+Runs on the PhoenixmlDb.XQuery 3.3.0 engine.
+
+- Listed in the MCP Registry as `io.github.phoenixmldb/xquery-mcp`; NuGet MCP server package type.
+  The package carries the registry entry at `.mcp/server.json`, so NuGet.org shows it as an MCP
+  server, with a client configuration that starts it with `dnx xquery-mcp`.
+
 ## 3.3.1
 
 Runs on the PhoenixmlDb.XQuery 3.3.0 engine.
