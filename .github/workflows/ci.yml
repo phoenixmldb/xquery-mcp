@@ -254,12 +254,12 @@ jobs:
           [ -n "$template" ] || { echo "::error::nuget.org service index has no ReadmeUriTemplate/6.13.0"; exit 1; }
           readme_url=${template//\{lower_id\}/$id}
           readme_url=${readme_url//\{lower_version\}/$ver}
-          deadline=$(( $(date +%s) + 30 * 60 ))
+          deadline=$(( $(date +%s) + 150 * 60 ))  # nuget.org indexing can take two hours
           until curl -fsS "https://api.nuget.org/v3-flatcontainer/$id/index.json" 2>/dev/null \
                   | jq -e --arg v "$ver" '.versions | index($v)' >/dev/null \
                 && curl -fsS -o README.nuget.md "$readme_url" 2>/dev/null; do
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::$PACKAGE_ID $V or its README is not on nuget.org after 30 minutes; nothing was published to the MCP Registry. Re-run this job when nuget.org lists it."
+              echo "::error::$PACKAGE_ID $V or its README is not on nuget.org after 150 minutes; nothing was published to the MCP Registry. Re-run this job when nuget.org lists it."
               exit 1
             fi
             echo "waiting for $PACKAGE_ID $V on nuget.org"
