@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.phoenixmldb/xquery-mcp",
+  "title": "XQuery MCP",
+  "description": "XQuery 4.0 spec lookup, query validation, and XQuery/XPath execution on the PhoenixmlDb engine",
+  "repository": {
+    "url": "https://github.com/phoenixmldb/xquery-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://phoenixml.dev",
+  "version": "3.3.2",
+  "packages": [
+    {
+      "registryType": "nuget",
+      "registryBaseUrl": "https://api.nuget.org/v3/index.json",
+      "identifier": "xquery-mcp",
+      "version": "3.3.2",
+      "runtimeHint": "dnx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
