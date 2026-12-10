@@ -27,10 +27,12 @@ version="${1:-}"
 props="${2:-Directory.Packages.props}"
 [ -n "$version" ] || { echo "usage: check-release-train.sh <release-version> [props]"; exit 2; }
 version="${version#v}"
-# A version part with a leading zero (3.3.01) is not a version this train can tag: NuGet would
-# normalise it to 3.3.1, and the tag and the package would disagree.
-if [[ "$version" =~ (^|\.)0[0-9] ]]; then
-  echo "check-release-train: '$version' has a version part with a leading zero"; exit 2
+# Only a plain X.Y.Z is a release of this train: no prerelease or build suffix (3.3.1-rc.1,
+# 3.3.1+b), and no part with a leading zero (3.3.01, which NuGet would normalise to 3.3.1, so the
+# tag and the package would disagree). The same rule applies to the train-locked pins below.
+plain() { [[ "$1" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
+if ! plain "$version"; then
+  echo "check-release-train: release '$version' is not a plain X.Y.Z (no prerelease, no leading zero)"; exit 2
 fi
 [ -f "$props" ] || { echo "check-release-train: no $props here"; exit 2; }
 
@@ -63,6 +65,10 @@ while read -r id ver; do
     continue
   fi
   locked=$((locked+1))
+  if ! plain "$ver"; then
+    echo "check-release-train: $id is pinned '$ver', which is not a plain X.Y.Z (no prerelease, no leading zero)"
+    exit 2
+  fi
   if [ "$ver" = "$version" ]; then
     echo "ok    $id $ver == train $version"
   elif same_minor_not_newer "$ver" "$version"; then

@@ -92,4 +92,56 @@ public sealed class ReleaseScriptTests : IDisposable
         var (exit, output) = Run(root, "bash", Path.Combine(root, "scripts", "check-release-train.sh"), version);
         Assert.True(exit == 2, output);
     }
+
+    [Fact]
+    public void UnparseableTagInMinor_StopsWithoutPicking()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        foreach (var bad in new[] { "v3.3.07", "v3.3.5-rc.1" })
+        {
+            var git = Path.Combine(_repo, ".git");
+            if (Directory.Exists(git))
+            {
+                foreach (var f in Directory.EnumerateFiles(git, "*", SearchOption.AllDirectories))
+                    File.SetAttributes(f, FileAttributes.Normal);
+                Directory.Delete(git, recursive: true);
+            }
+            Tags("v3.3.0", bad);
+            var (exit, output) = Run(_repo, "bash", Path.Combine(RepoRoot(), "scripts", "next-release-version.sh"), "3.3.1");
+            Assert.True(exit == 2, $"{bad}: {output}");
+            Assert.Contains(bad, output, StringComparison.Ordinal);
+        }
+    }
+
+    private (int Exit, string Output) CheckTrain(string release, string pin)
+    {
+        var props = Path.Combine(_repo, "Directory.Packages.props");
+        File.WriteAllText(props, $"""
+            <Project><ItemGroup>
+              <!-- check-pins: train-locked -->
+              <PackageVersion Include="PhoenixmlDb.XQuery" Version="{pin}" />
+            </ItemGroup></Project>
+            """);
+        return Run(_repo, "bash", Path.Combine(RepoRoot(), "scripts", "check-release-train.sh"), release, props);
+    }
+
+    [Theory]
+    [InlineData("3.3.1-rc.1", "3.3.1-rc.1")]
+    [InlineData("3.3.1", "3.3.01")]
+    [InlineData("3.3.1", "3.3.1-rc.1")]
+    [InlineData("3.3.1+build", "3.3.1")]
+    public void PrereleaseOrLeadingZero_IsRejected(string release, string pin)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (exit, output) = CheckTrain(release, pin);
+        Assert.True(exit == 2, output);
+    }
+
+    [Fact]
+    public void PlainVersions_StillPass()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Assert.Equal(0, CheckTrain("3.3.1", "3.3.0").Exit);
+        Assert.Equal(0, CheckTrain("3.3.1", "3.3.1").Exit);
+    }
 }

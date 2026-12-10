@@ -8,7 +8,8 @@
 # below a tag that exists: the release is then the next patch above the HIGHEST tag in that
 # minor (3.3.3), not the first free one (which could be below a released version).
 #
-# Reads the local tags and, when there is an "origin" remote, its tags too.
+# Reads the local tags and, when there is an "origin" remote, its tags too. Stops (exit 2) when
+# a tag in the minor is not a plain vX.Y.Z.
 set -euo pipefail
 
 train="${1:?usage: next-release-version.sh <train X.Y.Z>}"
@@ -25,7 +26,13 @@ tags() {
 
 highest=-1
 while read -r tag; do
-  [[ "$tag" =~ ^v$major\.$minor\.(0|[1-9][0-9]*)$ ]] || continue
+  [ -n "$tag" ] || continue
+  # Every tag in the minor must be a plain vX.Y.Z. A tag such as v3.3.07 or v3.3.5-rc.1 makes the
+  # order of releases unclear, so no number is picked until a person resolves it.
+  if ! [[ "$tag" =~ ^v$major\.$minor\.(0|[1-9][0-9]*)$ ]]; then
+    echo "next-release-version: tag '$tag' in $major.$minor is not a plain vX.Y.Z; not picking a release version. Remove or rename the tag first." >&2
+    exit 2
+  fi
   p="${BASH_REMATCH[1]}"
   [ "$p" -gt "$highest" ] && highest="$p"
 done < <(tags | sort -u)
