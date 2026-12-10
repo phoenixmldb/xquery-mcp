@@ -13,6 +13,7 @@ Runs on the PhoenixmlDb.XQuery 3.3.0 engine.
 - The run tools read no files and no network resources unless the server starts with `--allow-root <dir>` (repeatable; files under that folder only) or `--allow-network` (http and https). This covers `fn:doc`, `fn:doc-available`, `fn:unparsed-text`, `fn:collection`, `fn:json-doc`, module imports by location and schema location hints. Input given inline with `inputXml` still works.
 - A refused read keeps the engine's error code (for example `FODC0002`), and its message tells how to allow the read. A refusal without an engine code is `XMCP0007`.
 - A compile or a query that runs longer than `--timeout <seconds>` (default 30, at most 2147483) stops with `XMCP0004`. A cancelled request stops it too.
+- When every compile slot is in use and a call cannot get one, it gets `XMCP0008` ("server busy: all compile slots are in use; try again") at once or at its timeout.
 - A serialization parameter document is read under the same access rules as any other file.
 - `inputXml` that is not well-formed XML is a tool error with code `XML`; `variables` that is not a JSON object is a tool error with code `XMCP0002`.
 - `xml_validate_schema` does not fetch included or imported schemas, or DTDs. Give the whole schema inline.

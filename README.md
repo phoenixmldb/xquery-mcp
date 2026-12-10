@@ -114,7 +114,11 @@ A compile or a query that runs past `--timeout` is stopped with error `XMCP0004`
 `xquery_evaluate` and `xpath_evaluate` the limit covers the compile and the run together.
 Cancellation from the client stops them too. The engine does not stop a module download that
 is in progress, so a timed-out compile can continue in the background until the download ends;
-at most one compile per processor runs at a time, so such compiles cannot accumulate.
+at most one compile per processor runs at a time, so such compiles cannot accumulate. A call
+waits for a free compile slot within its own `--timeout`, with at most four waiting calls per
+slot. A call that cannot get a slot (the wait ends, or the queue is full) is error `XMCP0008`
+(`server busy: all compile slots are in use; try again`); it did not start, so it is not a
+timeout.
 
 A serialization parameter document (`declare option output:parameter-document`) is a read like
 any other: the engine reads it under the same policy.

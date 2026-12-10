@@ -22,6 +22,53 @@ internal readonly record struct RunOutcome(string Json, bool IsError = false)
     public static implicit operator RunOutcome(string json) => new(json);
 }
 
+/// <summary>The bounded compile queue: a number of slots, and at most four waiters per slot.</summary>
+internal sealed class CompileGate(int slots)
+{
+    public int SlotCount { get; } = slots;
+
+    public int MaxWaiters { get; } = 4 * slots;
+
+    public SemaphoreSlim Slots { get; } = new(slots, slots);
+
+    private int _waiting;
+
+    /// <summary>Calls waiting for a slot now.</summary>
+    public int Waiting => Volatile.Read(ref _waiting);
+
+    /// <summary>
+    /// Takes a slot. A call that cannot get one before <paramref name="deadline"/>, or that
+    /// finds the waiting queue full, gets <see cref="ServerBusyException"/>: it never started,
+    /// so it is not a timeout of the call.
+    /// </summary>
+    /// <exception cref="OperationCanceledException">The client cancelled the request.</exception>
+    public async Task EnterAsync(CancellationToken deadline, CancellationToken client)
+    {
+        if (Slots.Wait(0, CancellationToken.None))
+            return;
+        if (Interlocked.Increment(ref _waiting) > MaxWaiters)
+        {
+            Interlocked.Decrement(ref _waiting);
+            throw new ServerBusyException();
+        }
+        try
+        {
+            await Slots.WaitAsync(deadline).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!client.IsCancellationRequested)
+        {
+            throw new ServerBusyException();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _waiting);
+        }
+    }
+}
+
+/// <summary>Every compile slot is in use and the call could not wait for one.</summary>
+internal sealed class ServerBusyException() : Exception(QueryRunner.BusyMessage);
+
 /// <summary>A failure found inside a run, which ends it with this outcome.</summary>
 internal sealed class RunFailure(RunOutcome outcome) : Exception(outcome.Json)
 {
@@ -40,6 +87,8 @@ internal static class QueryRunner
     internal const string TimedOut = "XMCP0004";
     internal const string NewerThanVersion = "XMCP0005";
     internal const string UnknownVersion = "XMCP0006";
+    internal const string ServerBusy = "XMCP0008";
+    internal const string BusyMessage = "server busy: all compile slots are in use; try again";
 
     /// <summary>The code for input XML that does not parse (the same code xslt-mcp uses).</summary>
     internal const string BadXml = "XML";
@@ -50,7 +99,7 @@ internal static class QueryRunner
     /// after its request has ended. A compile slot is released only when the compile really ends,
     /// so such compiles cannot pile up without bound.
     /// </summary>
-    internal static readonly SemaphoreSlim CompileSlots = new(Environment.ProcessorCount, Environment.ProcessorCount);
+    internal static readonly CompileGate CompileGate = new(Environment.ProcessorCount);
 
     /// <summary>
     /// The engine's own reader of a query's serialization options that reads a declared
@@ -59,7 +108,7 @@ internal static class QueryRunner
     /// document with no policy, so they are never called. Null if a later engine drops it: then a
     /// query that may declare a parameter document is refused (see <see cref="SerializationFor"/>).
     /// </summary>
-    internal static readonly MethodInfo? PolicyAwareSerializationReader = typeof(XQueryFacade).GetMethod(
+    internal static MethodInfo? PolicyAwareSerializationReader { get; set; } = typeof(XQueryFacade).GetMethod(
         "DetectSerializationOptions",
         BindingFlags.NonPublic | BindingFlags.Static,
         [typeof(string), typeof(Uri), typeof(ResourcePolicy), typeof(OutputMethod)]);
@@ -125,7 +174,11 @@ internal static class QueryRunner
         cts.CancelAfter(access.Timeout);
         try
         {
-            return await CompileWithinAsync(query, access, cts.Token).ConfigureAwait(false);
+            return await CompileWithinAsync(query, access, cts.Token, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServerBusyException)
+        {
+            return (Fail(ServerBusy, BusyMessage), null);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -138,9 +191,10 @@ internal static class QueryRunner
     /// cancelled even if the engine has not stopped; the compile slot stays taken until it does.
     /// </summary>
     internal static async Task<(string? Failure, QueryCompilationResult? Result)> CompileWithinAsync(
-        string query, RunAccess access, CancellationToken token)
+        string query, RunAccess access, CancellationToken token, CancellationToken client, Action? onSlot = null)
     {
-        await CompileSlots.WaitAsync(token).ConfigureAwait(false);
+        await CompileGate.EnterAsync(token, client).ConfigureAwait(false);
+        onSlot?.Invoke();
         Task<(string?, QueryCompilationResult?)> compile;
         try
         {
@@ -148,10 +202,10 @@ internal static class QueryRunner
         }
         catch
         {
-            CompileSlots.Release();
+            CompileGate.Slots.Release();
             throw;
         }
-        _ = compile.ContinueWith(static _ => CompileSlots.Release(), CancellationToken.None,
+        _ = compile.ContinueWith(static _ => CompileGate.Slots.Release(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return await compile.WaitAsync(token).ConfigureAwait(false);
     }
@@ -187,26 +241,34 @@ internal static class QueryRunner
     /// </summary>
     private static SerializationOptions SerializationFor(string query, string? baseUri, RunAccess access)
     {
-        var staticBase = baseUri is null ? null : new Uri(baseUri);
-        if (PolicyAwareSerializationReader is null)
+        // The compiled static base URI. A relative or invalid one (declare base-uri 'sub/' with no
+        // absolute base to resolve it against) is no base at all, as for the engine.
+        var staticBase = baseUri != null && Uri.TryCreate(baseUri, UriKind.Absolute, out var absolute) ? absolute : null;
+        var reader = PolicyAwareSerializationReader;
+        if (reader is { ReturnType: var returnType } && returnType == typeof(SerializationOptions))
         {
-            // Fail closed: without the policy-aware reader, a query that can name a parameter
-            // document (in any form, the local name is always written out) is refused.
-            if (query.Contains("parameter-document", StringComparison.Ordinal))
-                throw new RunFailure(Fail(AccessRefused,
-                    "This server cannot read serialization parameter documents under its access policy. " + access.DeniedHint));
-            return XQueryFacade.DetectSerializationOptions(query, staticBase);
+            try
+            {
+                if (reader.Invoke(null, [query, staticBase, access.Policy, OutputMethod.Adaptive]) is SerializationOptions options)
+                    return options;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null and not InvalidCastException)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+            catch (Exception ex) when (ex is InvalidCastException or ArgumentException or TargetParameterCountException or TargetInvocationException)
+            {
+                // A reader with another shape is treated as missing, below.
+            }
         }
 
-        try
-        {
-            return (SerializationOptions)PolicyAwareSerializationReader.Invoke(null, [query, staticBase, access.Policy, OutputMethod.Adaptive])!;
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException != null)
-        {
-            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-            throw;
-        }
+        // Fail closed: without the policy-aware reader, a query that can name a parameter
+        // document (in any form, the local name is always written out) is refused.
+        if (query.Contains("parameter-document", StringComparison.Ordinal))
+            throw new RunFailure(Fail(AccessRefused,
+                "This server cannot read serialization parameter documents under its access policy. " + access.DeniedHint));
+        return XQueryFacade.DetectSerializationOptions(query, staticBase);
     }
 
     /// <summary>
@@ -261,14 +323,18 @@ internal static class QueryRunner
     /// cancellation. Compile errors come back with their locations.
     /// </summary>
     internal static Task<RunOutcome> CompileAndRunAsync(
-        string query, string? inputXml, string? variables, RunAccess access, IReadOnlyList<string> warnings, CancellationToken cancellationToken) =>
-        ExecuteAsync(async token =>
+        string query, string? inputXml, string? variables, RunAccess access, IReadOnlyList<string> warnings, CancellationToken cancellationToken)
+    {
+        var started = 0;
+        return ExecuteAsync(async token =>
         {
-            var (failure, compiled) = await CompileWithinAsync(query, access, token).ConfigureAwait(false);
+            var (failure, compiled) = await CompileWithinAsync(query, access, token, cancellationToken,
+                () => Volatile.Write(ref started, 1)).ConfigureAwait(false);
             if (failure != null)
                 throw new RunFailure(failure);
             return await RunPlanAsync(query, compiled!.ExecutionPlan!, compiled.BaseUri, inputXml, variables, token, access).ConfigureAwait(false);
-        }, access, warnings, cancellationToken);
+        }, access, warnings, cancellationToken, started: () => Volatile.Read(ref started) == 1);
+    }
 
     /// <summary>
     /// Runs <paramref name="work"/> under the server timeout and the request's cancellation, and
@@ -279,7 +345,8 @@ internal static class QueryRunner
         Func<CancellationToken, Task<string>> work,
         RunAccess access,
         IReadOnlyList<string> warnings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<bool>? started = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -298,11 +365,18 @@ internal static class QueryRunner
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            // A call that never got a compile slot did not start: the server is busy, it did not time out.
+            if (started is not null && !started())
+                return new RunOutcome(Fail(ServerBusy, BusyMessage), IsError: true);
             return TimeoutFailure(access, "query");
         }
         catch (RunFailure failure)
         {
             return failure.Outcome;
+        }
+        catch (ServerBusyException)
+        {
+            return new RunOutcome(Fail(ServerBusy, BusyMessage), IsError: true);
         }
         catch (ResourceAccessDeniedException denied)
         {
