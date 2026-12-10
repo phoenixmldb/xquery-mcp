@@ -19,8 +19,15 @@ env:
   DOTNET_NOLOGO: true
 
 jobs:
+  # Linux runner choice. A pull request from a fork always runs on a GitHub-hosted runner
+  # (ubuntu-latest). All other events (push, tag, schedule, manual run, a call from another
+  # workflow, and a pull request from a branch in this repository) use the runner labels in the
+  # repository variable LINUX_RUNS_ON, as a JSON array. When LINUX_RUNS_ON is not set, every
+  # event uses ubuntu-latest. The form `fork-pr && 'ubuntu-latest' || fromJSON(...)` is safe:
+  # `a && b || c` gives c only when b is false, and 'ubuntu-latest' is a non-empty string, so it
+  # is true. Windows and macOS jobs stay on GitHub-hosted runners.
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,17 +84,17 @@ jobs:
         # Build the tests too, with the same version. A test step that builds again without
         # -p:Version writes the csproj version over the server dll, and pack --no-build then
         # ships that dll: the 3.1.0 packages reported serverInfo.version 1.4.0.0 / 1.5.0.0.
-        run: dotnet build tests/ -c Release -p:Version="$BUILD_VERSION"
+        run: dotnet build tests/ -c Release -p:Version="$BUILD_VERSION" -p:EnableAppHostPackDownload=true
 
       - name: Test
-        run: dotnet test tests/ -c Release --no-build
+        run: dotnet test tests/ -c Release --no-build -p:EnableAppHostPackDownload=true
 
       # publish-binaries runs only on a tag, so its command is exercised here first: a project
       # with two target frameworks cannot be published without -f (NETSDK1129).
       - name: Self-contained publish works (linux-x64)
         run: |
           dotnet publish src/ -c Release -f net10.0 -r linux-x64 --self-contained true \
-            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o ./publish-check
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableAppHostPackDownload=true -o ./publish-check
           test -x ./publish-check/xquery-mcp-server
 
       # Tag-only, as in the engine repos. This previously packed and PUBLISHED on every push
@@ -123,7 +130,7 @@ jobs:
   # projects build net10.0 alone (Directory.Build.props adds net11.0 only on SDK 11). It proves
   # those builds need nothing from SDK 11, and that a host still on SDK 10 can build.
   build-sdk10:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -145,16 +152,16 @@ jobs:
 
       - name: Build
         run: |
-          dotnet build tests/ -c Release
+          dotnet build tests/ -c Release -p:EnableAppHostPackDownload=true
 
       - name: Test
         run: |
-          dotnet test tests/ -c Release --no-build
+          dotnet test tests/ -c Release --no-build -p:EnableAppHostPackDownload=true
 
   publish-nuget:
     needs: [build, build-sdk10]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       contents: read
       id-token: write
@@ -201,7 +208,7 @@ jobs:
   publish-registry:
     needs: publish-nuget
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       contents: read
       id-token: write
@@ -296,7 +303,7 @@ jobs:
   publish-binaries:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, build-sdk10]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       contents: write
     strategy:
@@ -343,6 +350,7 @@ jobs:
             -p:PublishSingleFile=true \
             -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:Version="$BUILD_VERSION" \
+            -p:EnableAppHostPackDownload=true \
             -o ./publish
 
       - name: Rename artifact
