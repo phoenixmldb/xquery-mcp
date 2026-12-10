@@ -10,13 +10,14 @@ public class LookupToolsTests
         SpecIndex.LoadFromAssembly(typeof(SpecIndex).Assembly);
 
     [Fact]
-    public void CompareVersions_FnTokenize_ReturnsSince_3_1()
+    public void CompareVersions_FnTokenize_ReturnsSince_1_0()
     {
         var json = LookupTools.CompareVersions(GetIndex(), "fn:tokenize");
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("fn-tokenize", doc.RootElement.GetProperty("name").GetString());
-        Assert.Equal("3.1", doc.RootElement.GetProperty("since").GetString());
+        // fn:tokenize is in Functions and Operators 1.0.
+        Assert.Equal("1.0", doc.RootElement.GetProperty("since").GetString());
         Assert.Equal("function", doc.RootElement.GetProperty("category").GetString());
     }
 

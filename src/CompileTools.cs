@@ -1,130 +1,112 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text.Json;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
-using PhoenixmlDb.XQuery;
 using PhoenixmlDb.XQuery.Execution;
-using XQueryMcpServer.Models;
 
 namespace XQueryMcpServer;
 
 [McpServerToolType]
 public static class CompileTools
 {
-    // Cached compilation result — stores the query text so we can re-create
-    // a fresh QueryEngine per Run (engines are not thread-safe across executions
-    // that share state). The ExecutionPlan itself is safe to reuse across calls.
+    /// <summary>The most compiled queries kept at once; the oldest goes first.</summary>
+    internal const int CacheCapacity = 256;
+
+    internal const string ExpiredHandleMessage = "unknown or expired handle; call xquery_compile again";
+
+    // A compiled query. The handle is a hash of the query text, so it names the same query in
+    // every process; the plan itself lives only in this one. The cache is process-wide, not
+    // per session: over HTTP a 2026-07-28 client has no session, and a legacy client's session
+    // can end while its handles are still in use.
     private sealed record CachedQuery(string QueryText, ExecutionPlan Plan, string? BaseUri);
 
-    private static readonly ConcurrentDictionary<string, CachedQuery> Cache = new();
+    private static readonly ConcurrentDictionary<string, CachedQuery> Cache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentQueue<string> Order = new();
 
-    [McpServerTool(Name = "xquery_compile"), Description(
+    /// <summary>The handle for a query text: the first 16 hex digits of its SHA-256.</summary>
+    public static string HandleFor(string query) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(query)))[..16];
+
+    /// <summary>Drops every compiled query, as a restart would. For tests.</summary>
+    internal static void ClearCache()
+    {
+        Cache.Clear();
+        Order.Clear();
+    }
+
+    [McpServerTool(Name = "xquery_compile", Title = "Compile XQuery to a handle", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
         "Compile an XQuery expression and return a reusable handle for xquery_run. " +
         "The same query always produces the same handle (SHA256-based) — calling compile twice is idempotent. " +
-        "Cache is process-lifetime.")]
-    public static string Compile(
-        [Description("XQuery expression to compile (may include a full prolog)")] string query)
+        "Handles are kept in this server process only: after a restart, on another server instance, or once evicted " +
+        "from the cache, xquery_run reports the handle as unknown or expired, and xquery_compile must be called again.")]
+    public static async Task<string> Compile(
+        RunAccess access,
+        [Description("XQuery expression to compile (may include a full prolog)")] string query,
+        CancellationToken cancellationToken = default)
     {
-        var handle = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(query)))[..16];
+        ArgumentNullException.ThrowIfNull(access);
+        ArgumentNullException.ThrowIfNull(query);
 
+        var handle = HandleFor(query);
         if (Cache.ContainsKey(handle))
             return JsonSerializer.Serialize(new { ok = true, handle }, XQueryErrorMapper.JsonOpts);
 
-        try
+        var (failure, compiled) = await QueryRunner.CompileAsync(query, access, cancellationToken).ConfigureAwait(false);
+        if (failure != null)
+            return failure;
+
+        if (Cache.TryAdd(handle, new CachedQuery(query, compiled!.ExecutionPlan!, compiled.BaseUri)))
         {
-            var engine = new QueryEngine();
-            var compile = engine.Compile(query);
-            if (!compile.Success)
-            {
-                var errs = XQueryErrorMapper.AnalysisErrorsToQueryErrors(compile.Errors, query);
-                return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
-            }
-            Cache[handle] = new CachedQuery(query, compile.ExecutionPlan!, compile.BaseUri);
-            return JsonSerializer.Serialize(new { ok = true, handle }, XQueryErrorMapper.JsonOpts);
+            Order.Enqueue(handle);
+            while (Cache.Count > CacheCapacity && Order.TryDequeue(out var oldest))
+                Cache.TryRemove(oldest, out _);
         }
-        catch (PhoenixmlDb.XQuery.Parser.XQueryParseException parseEx)
-        {
-            var errs = XQueryErrorMapper.ParseErrorsToQueryErrors(parseEx.Errors, query);
-            return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
-        }
+        return JsonSerializer.Serialize(new { ok = true, handle }, XQueryErrorMapper.JsonOpts);
     }
 
-    [McpServerTool(Name = "xquery_run"), Description(
+    [McpServerTool(Name = "xquery_run", Title = "Run compiled XQuery", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
         "Execute a previously compiled XQuery (from xquery_compile) against optional XML input with optional external variable bindings. " +
-        "Returns the same result shape as xquery_evaluate. Each call is isolated — variable bindings do not leak between calls.")]
-    public static async Task<string> Run(
+        "Returns the same result shape as xquery_evaluate. Each call is isolated — variable bindings do not leak between calls. " +
+        "A handle this server does not hold is a tool error: \"unknown or expired handle; call xquery_compile again\".")]
+    public static async Task<CallToolResult> Run(
+        SpecIndex index,
+        RunAccess access,
         [Description("Handle returned by xquery_compile")] string handle,
         [Description("Optional XML input document")] string? inputXml = null,
         [Description(
             "Optional JSON object mapping external variable local name → value, e.g. {\"x\": 41, \"name\": \"world\"}. " +
-            "Strings bind as xs:string, numbers as xs:double, booleans as xs:boolean. " +
+            "Strings bind as xs:string, integral numbers as xs:integer, other numbers as xs:double, booleans as xs:boolean. " +
             "Only local names are supported (no namespace prefix). " +
-            "Variables must be declared in the query prolog as 'declare variable $name external;'.")] string? variables = null)
+            "Variables must be declared in the query prolog as 'declare variable $name external;'.")] string? variables = null,
+        [Description(ExecutionTools.VersionDescription)] string? version = null,
+        CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(index);
+        ArgumentNullException.ThrowIfNull(access);
+        ArgumentNullException.ThrowIfNull(handle);
+
         if (!Cache.TryGetValue(handle, out var cached))
         {
-            var err = new QueryError("XMCP0001",
-                $"Unknown query handle '{handle}'. Call xquery_compile first.",
-                null, null, null, null);
-            return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-        }
-
-        if (!string.IsNullOrEmpty(variables))
-        {
-            try { JsonDocument.Parse(variables).Dispose(); }
-            catch (JsonException ex)
+            return new CallToolResult
             {
-                var err = new QueryError("XMCP0002",
-                    $"Invalid variables JSON: {ex.Message}", null, null, null, null);
-                return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-            }
+                IsError = true,
+                Content = [new TextContentBlock { Text = QueryRunner.Fail(QueryRunner.UnknownHandle, $"{ExpiredHandleMessage} (handle '{handle}')") }],
+            };
         }
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        try
-        {
-            var store = new XdmDocumentStore();
-            object? doc = null;
-            if (!string.IsNullOrEmpty(inputXml))
-                doc = store.LoadFromString(inputXml);
+        if (QueryRunner.CheckVariables(variables) is { } badVariables)
+            return badVariables.ToToolResult();
 
-            var engine = new QueryEngine(nodeProvider: store, documentResolver: store);
-            using var ctx = engine.CreateContext(
-                initialContextItem: doc,
-                staticBaseUri: cached.BaseUri);
+        var check = VersionLint.Check(cached.QueryText, version, index);
+        if (QueryRunner.CheckVersion(check) is { } badVersion)
+            return new RunOutcome(badVersion).ToToolResult();
 
-            if (doc != null)
-                ctx.SetExternalVariable("input", doc);
-
-            XQueryErrorMapper.BindVariables(ctx, variables);
-
-            var sb = new System.Text.StringBuilder();
-            await foreach (var item in cached.Plan.ExecuteAsync(ctx).ConfigureAwait(false))
-            {
-                sb.Append(XQueryResultSerializer.Serialize(item, store));
-            }
-            sw.Stop();
-
-            var value = sb.ToString();
-            var isEmpty = string.IsNullOrEmpty(value);
-            return JsonSerializer.Serialize(
-                QueryResult.Success(
-                    value: isEmpty ? null : value,
-                    count: isEmpty ? 0 : (int?)null,
-                    elapsedMs: sw.ElapsedMilliseconds),
-                XQueryErrorMapper.JsonOpts);
-        }
-        catch (XQueryRuntimeException ex)
-        {
-            var err = new QueryError(ex.ErrorCode, ex.Message, null, null, null, null);
-            return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-        }
-        catch (PhoenixmlDb.XQuery.Functions.XQueryException ex)
-        {
-            var err = new QueryError(ex.ErrorCode, ex.Message, null, null, null, null);
-            return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-        }
+        var outcome = await QueryRunner.ExecuteAsync(
+            ct => QueryRunner.RunPlanAsync(cached.QueryText, cached.Plan, cached.BaseUri, inputXml, variables, ct, access),
+            access, check.Warnings(), cancellationToken).ConfigureAwait(false);
+        return outcome.ToToolResult();
     }
 }

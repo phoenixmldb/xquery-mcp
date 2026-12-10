@@ -7,7 +7,7 @@ namespace XQueryMcpServer;
 [McpServerToolType]
 public static class SuggestFixTools
 {
-    [McpServerTool(Name = "xquery_suggest_fix"), Description(
+    [McpServerTool(Name = "xquery_suggest_fix", Title = "Suggest XQuery error fix", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Given an XQuery error code (and optionally the source snippet near the error), " +
         "return a spec-grounded suggestion for fixing it plus a link to the relevant spec section. " +
         "Backed by curated rules for the most common XQuery 3.1/4.0 errors. " +

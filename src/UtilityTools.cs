@@ -10,16 +10,19 @@ namespace XQueryMcpServer;
 [McpServerToolType]
 public static class UtilityTools
 {
-    [McpServerTool(Name = "xml_validate_schema"), Description(
-        "Validate XML against an XSD schema. Returns validation errors or confirms validity.")]
+    [McpServerTool(Name = "xml_validate_schema", Title = "Validate XML against XSD", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
+        "Validate XML against an XSD schema. Returns validation errors or confirms validity. " +
+        "Schema includes, imports and DTDs are not fetched: give the whole schema inline.")]
     public static string ValidateSchema(
         [Description("XML document to validate")] string xml,
         [Description("XSD schema to validate against")] string xsd)
     {
         try
         {
-            var schemas = new XmlSchemaSet();
-            using var schemaReader = new StringReader(xsd);
+            // No resolver: xs:include, xs:import and DTDs must not read files or the network.
+            var schemas = new XmlSchemaSet { XmlResolver = null };
+            using var schemaText = new StringReader(xsd);
+            using var schemaReader = XmlReader.Create(schemaText, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
             schemas.Add(XmlSchema.Read(schemaReader, null)!);
             schemas.Compile();
 
@@ -28,6 +31,8 @@ public static class UtilityTools
             {
                 Schemas = schemas,
                 ValidationType = ValidationType.Schema,
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
             };
             settings.ValidationEventHandler += (_, e) =>
             {
@@ -61,7 +66,7 @@ public static class UtilityTools
         }
     }
 
-    [McpServerTool(Name = "xml_format"), Description(
+    [McpServerTool(Name = "xml_format", Title = "Format XML", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Pretty-print XML with indentation.")]
     public static string FormatXml(
         [Description("XML to format")] string xml)

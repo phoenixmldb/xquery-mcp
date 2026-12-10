@@ -1,7 +1,8 @@
 ---
 name: rename
 category: update
-since: "3.0"
+spec: xquf
+since: "1.0"
 spec_url: https://www.w3.org/TR/xquery-update-30/#id-rename
 ---
 

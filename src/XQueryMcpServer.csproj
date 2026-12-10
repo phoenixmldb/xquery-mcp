@@ -5,8 +5,8 @@
     <AssemblyName>xquery-mcp-server</AssemblyName>
     <RootNamespace>XQueryMcpServer</RootNamespace>
     <Description>MCP server providing XQuery spec reference lookup and XQuery/XPath execution</Description>
-    <Version>1.4.0</Version>
-    <PackageReleaseNotes>Major release — every execution tool now returns structured JSON instead of plain strings, plus new tools for compile-once-run-many, parameter binding, spec-aware analysis, and MCP discoverability. AI agents can now parse failures and self-correct using source-location-aware errors. Highlights: xquery_compile + xquery_run with SHA256 handle cache and external variable binding; xquery_find_examples with 8 curated working examples (FLWOR, try-catch, window-clause, maps/arrays, update facility, fn:transform, module-import); xquery_suggest_fix with top-10 error-code rules; xquery_compare_versions; xquery_test assertion runner; server_capabilities; 4 MCP prompts for guided workflows; browsable spec corpus via xquery://index resources. Runtime exception handling narrowed to engine-specific types — no more silently swallowed OOM/cancellation. Structured error codes XMCP0001 (unknown handle), XMCP0002 (bad JSON args). See RELEASES.md for the full per-phase changelog.</PackageReleaseNotes>
+    <Version>3.3.1</Version>
+    <PackageReleaseNotes>Streamable HTTP transport (--http) beside stdio: 2026-07-28 clients are served statelessly and initialize clients keep sessions on the same URL; loopback by default, with Host and Origin checks. Run tools refuse file and network reads unless the server starts with --allow-root or --allow-network, and stop at --timeout (default 30 s) or on cancellation. Optional version argument: xquery_validate rejects features newer than the declared XQuery version, run tools warn, lookups and lists filter. Corrected since values in the spec corpus. Exact-first name lookups with fuzzy results marked. Cache hints on list results; tool annotations on every tool. See README.md.</PackageReleaseNotes>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>xquery-mcp</ToolCommandName>
     <PackageId>xquery-mcp</PackageId>
@@ -18,8 +18,13 @@
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="PhoenixmlDb.XQuery" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XQueryMcpServer.Tests" />
   </ItemGroup>
 
   <ItemGroup>

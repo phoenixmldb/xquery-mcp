@@ -9,12 +9,12 @@ public class CompileToolsTests
     [Fact]
     public async Task Compile_Then_Run_ReturnsResult()
     {
-        var compileJson = CompileTools.Compile("1 + 2");
+        var compileJson = await CompileTools.Compile(T.Access, "1 + 2");
         using var cd = JsonDocument.Parse(compileJson);
         Assert.True(cd.RootElement.GetProperty("ok").GetBoolean());
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
-        var runJson = await CompileTools.Run(handle, inputXml: null, variables: null);
+        var runJson = await T.Run(handle, inputXml: null, variables: null);
         using var rd = JsonDocument.Parse(runJson);
         Assert.True(rd.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("3", rd.RootElement.GetProperty("value").GetString());
@@ -23,11 +23,11 @@ public class CompileToolsTests
     [Fact]
     public async Task Compile_Then_Run_WithExternalVariable_BindsValue()
     {
-        var compileJson = CompileTools.Compile("declare variable $x external; $x + 1");
+        var compileJson = await CompileTools.Compile(T.Access, "declare variable $x external; $x + 1");
         using var cd = JsonDocument.Parse(compileJson);
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
-        var runJson = await CompileTools.Run(handle, inputXml: null, variables: """{"x": 41}""");
+        var runJson = await T.Run(handle, inputXml: null, variables: """{"x": 41}""");
         using var rd = JsonDocument.Parse(runJson);
         Assert.True(rd.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("42", rd.RootElement.GetProperty("value").GetString());
@@ -42,11 +42,11 @@ public class CompileToolsTests
     [Fact]
     public async Task IntegralVariable_BindsAsInteger_NotDouble()
     {
-        var compileJson = CompileTools.Compile("declare variable $x external; $x + 1");
+        var compileJson = await CompileTools.Compile(T.Access, "declare variable $x external; $x + 1");
         using var cd = JsonDocument.Parse(compileJson);
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
-        var runJson = await CompileTools.Run(handle, inputXml: null, variables: """{"x": 41}""");
+        var runJson = await T.Run(handle, inputXml: null, variables: """{"x": 41}""");
         using var rd = JsonDocument.Parse(runJson);
         Assert.Equal("42", rd.RootElement.GetProperty("value").GetString());
     }
@@ -60,30 +60,33 @@ public class CompileToolsTests
     [Fact]
     public async Task NonIntegralVariable_StaysDouble_AndSerializesInExponentialForm()
     {
-        var compileJson = CompileTools.Compile("declare variable $x external; $x + 0.5");
+        var compileJson = await CompileTools.Compile(T.Access, "declare variable $x external; $x + 0.5");
         using var cd = JsonDocument.Parse(compileJson);
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
-        var runJson = await CompileTools.Run(handle, inputXml: null, variables: """{"x": 41.5}""");
+        var runJson = await T.Run(handle, inputXml: null, variables: """{"x": 41.5}""");
         using var rd = JsonDocument.Parse(runJson);
         var value = rd.RootElement.GetProperty("value").GetString();
         Assert.Contains("e", value, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Run_UnknownHandle_ReturnsError()
+    public async Task Run_UnknownHandle_IsToolError()
     {
-        var json = await CompileTools.Run("nonexistent", null, null);
-        using var doc = JsonDocument.Parse(json);
+        var result = await CompileTools.Run(T.Index, T.Access, "nonexistent");
+        Assert.True(result.IsError);
+        using var doc = JsonDocument.Parse(T.Text(result));
         Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
-        Assert.Equal("XMCP0001", doc.RootElement.GetProperty("errors")[0].GetProperty("code").GetString());
+        var error = doc.RootElement.GetProperty("errors")[0];
+        Assert.Equal("XMCP0001", error.GetProperty("code").GetString());
+        Assert.StartsWith("unknown or expired handle; call xquery_compile again", error.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Compile_SameQuery_ReturnsSameHandle()
+    public async Task Compile_SameQuery_ReturnsSameHandle()
     {
-        var a = CompileTools.Compile("1 + 2");
-        var b = CompileTools.Compile("1 + 2");
+        var a = await CompileTools.Compile(T.Access, "1 + 2");
+        var b = await CompileTools.Compile(T.Access, "1 + 2");
         using var da = JsonDocument.Parse(a);
         using var db = JsonDocument.Parse(b);
         Assert.Equal(

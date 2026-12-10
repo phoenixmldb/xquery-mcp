@@ -11,7 +11,16 @@
 # was on nuget.org for hours before Xslt 2.5.1 existed.
 #
 # Reads nuget.org, not git tags, so it follows what a consumer can actually install.
-# Prints "version=<v>" and "changed=true|false" for $GITHUB_OUTPUT; exits non-zero only on error.
+#
+# The release version. Normally it is the train's version. This server can also ship MCP-only
+# patches on the engine it embeds (check-release-train.sh accepts tag X.Y.Z on engine X.Y.W,
+# W <= Z), so the train's tag can already exist here: MCP 3.3.1 on engine 3.3.0, then engine
+# 3.3.1 arrives. A tag is never reused or moved; next-release-version.sh then takes the next
+# patch above the highest tag in that minor (3.3.2). Stopping instead would leave the new engine
+# unreleased in this server until someone acts, which is the drift this workflow exists to prevent.
+#
+# Prints "version=<release>", "engine=<train>" and "changed=true|false" for $GITHUB_OUTPUT;
+# exits non-zero only on error.
 set -euo pipefail
 
 engine="${1:?usage: follow-engine-train.sh <engine package id> [props]}"
@@ -29,19 +38,20 @@ pin="$(grep -oP "(?<=Include=\"$engine\" Version=\")[^\"]+" "$props" || true)"
 [ -n "$pin" ] || { echo "follow-engine-train: no $engine pin in $props" >&2; exit 2; }
 echo "train $train (xquery4 on nuget.org), $engine pinned $pin"
 
-out() { echo "version=$train"; echo "changed=$1"; }
+release="$train"
+out() { echo "version=$release"; echo "engine=$train"; echo "changed=$1"; }
 if [ "$pin" = "$train" ]; then echo "up to date"; out false; exit 0; fi
 if ! stable_versions "$engine" | grep -qx "$train"; then
   echo "$engine $train is not on nuget.org; train $train does not include it"; out false; exit 0
-fi
-if git rev-parse -q --verify "refs/tags/v$train" >/dev/null; then
-  echo "v$train is already tagged here; not re-releasing"; out false; exit 0
 fi
 if [ "$(printf '%s\n%s\n' "$pin" "$train" | sort -V | tail -1)" != "$train" ]; then
   echo "pin $pin is AHEAD of train $train; leaving it alone"; out false; exit 0
 fi
 
+release="$("$(dirname "$0")/next-release-version.sh" "$train")"
+[ "$release" = "$train" ] || echo "a tag at or above v$train exists in this minor (an MCP-only patch); releasing engine $train as v$release"
+
 sed -i "s#Include=\"$engine\" Version=\"$pin\"#Include=\"$engine\" Version=\"$train\"#" "$props"
 grep -q "Include=\"$engine\" Version=\"$train\"" "$props" || { echo "follow-engine-train: pin edit failed" >&2; exit 2; }
-echo "bumped $engine $pin -> $train"
+echo "bumped $engine $pin -> $train; release v$release"
 out true

@@ -17,12 +17,23 @@
 #
 # Mark a pin with "check-pins: train-locked" in the comment above it to opt in. Packages on
 # their own cadence are deliberately not locked.
+#
+# MCP-only patch releases. A tag vX.Y.Z is also valid when a locked pin is X.Y.W with W <= Z:
+# the server can ship a fix of its own (X.Y.Z) on the engine it already embeds (X.Y.W), on the
+# same engine minor. The pin may never be newer than the tag, and never on another minor.
 set -uo pipefail
 
 version="${1:-}"
 props="${2:-Directory.Packages.props}"
 [ -n "$version" ] || { echo "usage: check-release-train.sh <release-version> [props]"; exit 2; }
 version="${version#v}"
+# Only a plain X.Y.Z is a release of this train: no prerelease or build suffix (3.3.1-rc.1,
+# 3.3.1+b), and no part with a leading zero (3.3.01, which NuGet would normalise to 3.3.1, so the
+# tag and the package would disagree). The same rule applies to the train-locked pins below.
+plain() { [[ "$1" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
+if ! plain "$version"; then
+  echo "check-release-train: release '$version' is not a plain X.Y.Z (no prerelease, no leading zero)"; exit 2
+fi
 [ -f "$props" ] || { echo "check-release-train: no $props here"; exit 2; }
 
 # Which pins are train-locked. A marker locks the NEXT PhoenixmlDb PackageVersion line and
@@ -37,6 +48,16 @@ locked_ids=$(awk '
   }
 ' "$props")
 
+# pin X.Y.W and release X.Y.Z (plain numbers) with W <= Z
+same_minor_not_newer() {
+  local pin="$1" rel="$2"
+  [[ "$pin" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local px="${BASH_REMATCH[1]}" py="${BASH_REMATCH[2]}" pz="${BASH_REMATCH[3]}"
+  [[ "$rel" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local rx="${BASH_REMATCH[1]}" ry="${BASH_REMATCH[2]}" rz="${BASH_REMATCH[3]}"
+  [ "$px" -eq "$rx" ] && [ "$py" -eq "$ry" ] && [ "$pz" -le "$rz" ]
+}
+
 fail=0 locked=0
 while read -r id ver; do
   if ! printf '%s\n' "$locked_ids" | grep -qx -- "$id"; then
@@ -44,8 +65,14 @@ while read -r id ver; do
     continue
   fi
   locked=$((locked+1))
+  if ! plain "$ver"; then
+    echo "check-release-train: $id is pinned '$ver', which is not a plain X.Y.Z (no prerelease, no leading zero)"
+    exit 2
+  fi
   if [ "$ver" = "$version" ]; then
     echo "ok    $id $ver == train $version"
+  elif same_minor_not_newer "$ver" "$version"; then
+    echo "ok    $id $ver: MCP-only patch $version on engine $ver (same minor, engine patch not newer)"
   else
     echo "FAIL  $id is pinned $ver but this train is $version"
     echo "      Packing now ships a server whose engine is not the one this release tested."

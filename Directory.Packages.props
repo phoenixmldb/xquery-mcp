@@ -4,7 +4,8 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- MCP -->
-    <PackageVersion Include="ModelContextProtocol" Version="2.2.0" />
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.11" />
     <!-- Engine. check-pins: train-locked — must equal the release version at pack time.
          This server EMBEDS the engine: installing xquery-mcp 1.8.0 runs whatever version this

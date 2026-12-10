@@ -7,7 +7,7 @@ namespace XQueryMcpServer;
 [McpServerToolType]
 public static class CapabilityTools
 {
-    [McpServerTool(Name = "server_capabilities"), Description(
+    [McpServerTool(Name = "server_capabilities", Title = "Server capabilities", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Report what this MCP server can do: engine type and version, spec coverage stats, and supported feature flags. " +
         "Call this once at the start of a session to know which features (update facility, schema-aware, maps/arrays, etc.) you can rely on.")]
     public static string Get(SpecIndex index)

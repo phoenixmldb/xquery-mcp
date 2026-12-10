@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using PhoenixmlDb.XQuery;
 using PhoenixmlDb.XQuery.Execution;
@@ -11,122 +12,64 @@ namespace XQueryMcpServer;
 [McpServerToolType]
 public static class ExecutionTools
 {
-    [McpServerTool(Name = "xquery_evaluate"), Description(
+    internal const string VersionDescription =
+        "Optional XQuery version: \"1.0\", \"3.0\", \"3.1\" or \"4.0\". Without it, the prolog's " +
+        "'xquery version' declaration applies; without that, no version check is made.";
+
+    [McpServerTool(Name = "xquery_evaluate", Title = "Evaluate XQuery", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
         "Execute an XQuery expression. Optionally provide XML input and external variable bindings. " +
-        "Returns a JSON result with 'ok', 'value', 'count', 'elapsedMs', or 'errors' with code+location.")]
-    public static async Task<string> Evaluate(
+        "Returns a JSON result with 'ok', 'value', 'count', 'elapsedMs', or 'errors' with code+location. " +
+        "When the query uses a feature newer than its declared version, it still runs and 'warnings' lists the features. " +
+        "File and network reads (fn:doc, fn:unparsed-text, fn:collection, module imports by location) are refused " +
+        "unless the server was started with --allow-root or --allow-network; pass input inline with inputXml.")]
+    public static async Task<CallToolResult> Evaluate(
+        SpecIndex index,
+        RunAccess access,
         [Description("XQuery expression to execute")] string query,
         [Description("Optional XML input document")] string? inputXml = null,
         [Description(
             "Optional JSON object mapping external variable local name → value, e.g. {\"name\": \"world\", \"count\": 42}. " +
-            "Strings bind as xs:string, numbers as xs:double, booleans as xs:boolean. " +
+            "Strings bind as xs:string, integral numbers as xs:integer, other numbers as xs:double, booleans as xs:boolean. " +
             "Only local names are supported (no namespace prefix). " +
-            "Variables must be declared in the query prolog as 'declare variable $name external;'.")] string? variables = null)
+            "Variables must be declared in the query prolog as 'declare variable $name external;'.")] string? variables = null,
+        [Description(VersionDescription)] string? version = null,
+        CancellationToken cancellationToken = default)
     {
-        if (!string.IsNullOrEmpty(variables))
-        {
-            try { JsonDocument.Parse(variables).Dispose(); }
-            catch (JsonException ex)
-            {
-                var err = new QueryError("XMCP0002",
-                    $"Invalid variables JSON: {ex.Message}", null, null, null, null);
-                return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-            }
-        }
+        ArgumentNullException.ThrowIfNull(index);
+        ArgumentNullException.ThrowIfNull(access);
+        ArgumentNullException.ThrowIfNull(query);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        // Pre-validate via QueryEngine.Compile so we can capture structured errors with locations.
-        // Note: Compile throws XQueryParseException for syntax errors (before returning Success=false).
-        // Semantic/type errors come back as Success=false with AnalysisError entries.
-        QueryCompilationResult? compilationResult = null;
-        try
-        {
-            var engine = new QueryEngine();
-            compilationResult = engine.Compile(query);
-            if (!compilationResult.Success)
-            {
-                var errs = XQueryErrorMapper.AnalysisErrorsToQueryErrors(compilationResult.Errors, query);
-                return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
-            }
-        }
-        catch (PhoenixmlDb.XQuery.Parser.XQueryParseException parseEx)
-        {
-            var errs = XQueryErrorMapper.ParseErrorsToQueryErrors(parseEx.Errors, query);
-            return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
-        }
+        if (QueryRunner.CheckVariables(variables) is { } badVariables)
+            return badVariables.ToToolResult();
+        var check = VersionLint.Check(query, version, index);
+        if (QueryRunner.CheckVersion(check) is { } badVersion)
+            return new RunOutcome(badVersion).ToToolResult();
 
-        try
-        {
-            // If variables were provided, drop down to the lower-level API to bind them.
-            if (!string.IsNullOrEmpty(variables))
-            {
-                var store = new XdmDocumentStore();
-                object? doc = null;
-                if (!string.IsNullOrEmpty(inputXml))
-                    doc = store.LoadFromString(inputXml);
-
-                var engine = new QueryEngine(nodeProvider: store, documentResolver: store);
-                using var ctx = engine.CreateContext(
-                    initialContextItem: doc,
-                    staticBaseUri: compilationResult!.BaseUri);
-
-                if (doc != null)
-                    ctx.SetExternalVariable("input", doc);
-
-                XQueryErrorMapper.BindVariables(ctx, variables);
-
-                var sb = new StringBuilder();
-                await foreach (var item in compilationResult.ExecutionPlan!.ExecuteAsync(ctx).ConfigureAwait(false))
-                {
-                    sb.Append(XQueryResultSerializer.Serialize(item, store));
-                }
-                sw.Stop();
-
-                var value = sb.ToString();
-                var isEmpty = string.IsNullOrEmpty(value);
-                return JsonSerializer.Serialize(
-                    QueryResult.Success(
-                        value: isEmpty ? null : value,
-                        count: isEmpty ? 0 : (int?)null,
-                        elapsedMs: sw.ElapsedMilliseconds),
-                    XQueryErrorMapper.JsonOpts);
-            }
-
-            // Fast path: no variables — use the facade.
-            var facade = new XQueryFacade();
-            var result = await facade.EvaluateAsync(query, inputXml);
-            sw.Stop();
-            var resultIsEmpty = string.IsNullOrEmpty(result);
-            return JsonSerializer.Serialize(
-                QueryResult.Success(
-                    value: resultIsEmpty ? null : result,
-                    count: resultIsEmpty ? 0 : (int?)null,
-                    elapsedMs: sw.ElapsedMilliseconds),
-                XQueryErrorMapper.JsonOpts);
-        }
-        catch (XQueryRuntimeException ex)
-        {
-            var err = new QueryError(ex.ErrorCode, ex.Message, null, null, null, null);
-            return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-        }
-        catch (PhoenixmlDb.XQuery.Functions.XQueryException ex)
-        {
-            var err = new QueryError(ex.ErrorCode, ex.Message, null, null, null, null);
-            return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-        }
+        // One compile, then the run, both within the server timeout.
+        var outcome = await QueryRunner.CompileAndRunAsync(query, inputXml, variables, access, check.Warnings(), cancellationToken)
+            .ConfigureAwait(false);
+        return outcome.ToToolResult();
     }
 
-    [McpServerTool(Name = "xquery_test"), Description(
+    [McpServerTool(Name = "xquery_test", Title = "Test XQuery result", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
         "Run a query and assert the result equals an expected value. For XML results, compares via XDocument.DeepEquals (canonical, ignores whitespace). For atomic results, compares as strings. " +
         "Returns { passed, actual?, expected?, diff? }. " +
         "Use this for red/green TDD on XQuery.")]
     public static async Task<string> Test(
+        SpecIndex index,
+        RunAccess access,
         [Description("XQuery expression")] string query,
         [Description("Optional XML input document")] string? inputXml,
         [Description("Expected result — XML if it parses as XML, otherwise compared as a string")] string expected,
-        [Description("Optional JSON object of external variables: {\"name\": value}")] string? variables = null)
+        [Description("Optional JSON object of external variables: {\"name\": value}")] string? variables = null,
+        [Description(VersionDescription)] string? version = null,
+        CancellationToken cancellationToken = default)
     {
-        var evalJson = await Evaluate(query, inputXml, variables);
+        ArgumentNullException.ThrowIfNull(expected);
+        var evalResult = await Evaluate(index, access, query, inputXml, variables, version, cancellationToken).ConfigureAwait(false);
+        var evalJson = ((TextContentBlock)evalResult.Content[0]).Text;
         using var doc = JsonDocument.Parse(evalJson);
         if (!doc.RootElement.GetProperty("ok").GetBoolean())
             return JsonSerializer.Serialize(new
@@ -155,12 +98,16 @@ public static class ExecutionTools
         if (!passed)
             diff = SimpleDiff(actual, expected);
 
+        string[]? warnings = doc.RootElement.TryGetProperty("warnings", out var w)
+            ? w.EnumerateArray().Select(x => x.GetString() ?? "").ToArray()
+            : null;
         return JsonSerializer.Serialize(new
         {
             passed,
             actual,
             expected,
-            diff
+            diff,
+            warnings
         }, XQueryErrorMapper.JsonOpts);
     }
 
@@ -183,38 +130,53 @@ public static class ExecutionTools
         return sb.ToString();
     }
 
-    [McpServerTool(Name = "xquery_validate"), Description(
-        "Validate an XQuery expression without executing it. Returns a JSON result with 'ok' true on success, or 'errors' with code/line/column/snippet on failure.")]
-    public static string Validate(
-        [Description("XQuery expression to validate")] string query)
+    [McpServerTool(Name = "xquery_validate", Title = "Validate XQuery", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
+        "Validate an XQuery expression without executing it. Returns a JSON result with 'ok' true on success, or 'errors' with code/line/column/snippet on failure. " +
+        "When a version is declared (the 'version' argument, else the prolog's 'xquery version'), a feature newer than that version " +
+        "is an error XMCP0005 that names the feature and the version that added it.")]
+    public static async Task<string> Validate(
+        SpecIndex index,
+        RunAccess access,
+        [Description("XQuery expression to validate")] string query,
+        [Description(VersionDescription)] string? version = null,
+        CancellationToken cancellationToken = default)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        try
-        {
-            var engine = new QueryEngine();
-            var compile = engine.Compile(query);
-            sw.Stop();
-            if (compile.Success)
-                return JsonSerializer.Serialize(
-                    QueryResult.Success(value: null, count: null, elapsedMs: sw.ElapsedMilliseconds),
-                    XQueryErrorMapper.JsonOpts);
+        ArgumentNullException.ThrowIfNull(index);
+        ArgumentNullException.ThrowIfNull(access);
+        ArgumentNullException.ThrowIfNull(query);
 
-            var errs = XQueryErrorMapper.AnalysisErrorsToQueryErrors(compile.Errors, query);
-            return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
-        }
-        catch (PhoenixmlDb.XQuery.Parser.XQueryParseException parseEx)
+        var check = VersionLint.Check(query, version, index);
+        if (QueryRunner.CheckVersion(check) is { } badVersion)
+            return badVersion;
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var (failure, _) = await QueryRunner.CompileAsync(query, access, cancellationToken).ConfigureAwait(false);
+        sw.Stop();
+        var versionErrors = QueryRunner.VersionErrors(check, query);
+        if (failure != null)
         {
-            var errs = XQueryErrorMapper.ParseErrorsToQueryErrors(parseEx.Errors, query);
-            return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
+            if (versionErrors.Length == 0)
+                return failure;
+            var compileErrors = JsonSerializer.Deserialize<QueryResult>(failure, XQueryErrorMapper.JsonOpts)?.Errors ?? [];
+            return QueryRunner.Serialize(QueryResult.Failure([.. compileErrors, .. versionErrors]));
         }
+
+        if (versionErrors.Length > 0)
+            return QueryRunner.Serialize(QueryResult.Failure(versionErrors));
+
+        return QueryRunner.Serialize(QueryResult.Success(value: null, count: null, elapsedMs: sw.ElapsedMilliseconds));
     }
 
-    [McpServerTool(Name = "xquery_explain_error"), Description(
+    [McpServerTool(Name = "xquery_explain_error", Title = "Explain XQuery error code", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
         "Explain an XQuery/XPath error code. Returns the spec definition, common causes, and fix suggestions.")]
     public static string ExplainError(
         SpecIndex index,
         [Description("Error code to explain (e.g., 'XPST0003', 'FORG0001')")] string errorCode)
     {
+        ArgumentNullException.ThrowIfNull(index);
+        ArgumentNullException.ThrowIfNull(errorCode);
         var entries = index.LookupByCategory("error-code");
         var entry = entries.FirstOrDefault(e =>
             e.Name.Equals(errorCode, StringComparison.OrdinalIgnoreCase));
@@ -253,52 +215,30 @@ public static class ExecutionTools
         return $"Error code '{errorCode}' is not in the spec database.\n\nCategory guidance: {guidance}\n\nUse xquery_search to find related information.";
     }
 
-    [McpServerTool(Name = "xpath_evaluate"), Description(
-        "Evaluate an XPath expression against XML input. Returns a JSON result with 'ok', 'value', 'count', 'elapsedMs', or 'errors' with code+location.")]
-    public static async Task<string> EvaluateXPath(
+    [McpServerTool(Name = "xpath_evaluate", Title = "Evaluate XPath", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
+        "Evaluate an XPath expression against XML input. Returns a JSON result with 'ok', 'value', 'count', 'elapsedMs', or 'errors' with code+location. " +
+        "With a version, 'warnings' lists features newer than it. File and network reads are refused unless the server allows them.")]
+    public static async Task<CallToolResult> EvaluateXPath(
+        SpecIndex index,
+        RunAccess access,
         [Description("XPath expression to evaluate")] string xpath,
-        [Description("XML document to evaluate against")] string xml)
+        [Description("XML document to evaluate against")] string xml,
+        [Description("Optional XPath version, on the XPath numbering: \"2.0\" (XPath 2.0, the level of XQuery 1.0), " +
+            "\"3.0\" (XPath 3.0), \"3.1\" (XPath 3.1) or \"4.0\" (XPath 4.0 draft). \"1.0\" is refused (XMCP0006): " +
+            "XPath 1.0 cannot be checked. Without a version, no check is made.")] string? version = null,
+        CancellationToken cancellationToken = default)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        // Pre-validate via QueryEngine.Compile to capture structured errors with locations.
-        try
-        {
-            var engine = new QueryEngine();
-            var compile = engine.Compile(xpath);
-            if (!compile.Success)
-            {
-                var errs = XQueryErrorMapper.AnalysisErrorsToQueryErrors(compile.Errors, xpath);
-                return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
-            }
-        }
-        catch (PhoenixmlDb.XQuery.Parser.XQueryParseException parseEx)
-        {
-            var errs = XQueryErrorMapper.ParseErrorsToQueryErrors(parseEx.Errors, xpath);
-            return JsonSerializer.Serialize(QueryResult.Failure(errs), XQueryErrorMapper.JsonOpts);
-        }
+        ArgumentNullException.ThrowIfNull(index);
+        ArgumentNullException.ThrowIfNull(access);
+        ArgumentNullException.ThrowIfNull(xpath);
 
-        try
-        {
-            var facade = new XQueryFacade();
-            var value = await facade.EvaluateAsync(xpath, xml);
-            sw.Stop();
-            var isEmpty = string.IsNullOrEmpty(value);
-            return JsonSerializer.Serialize(
-                QueryResult.Success(
-                    value: isEmpty ? null : value,
-                    count: isEmpty ? 0 : (int?)null,
-                    elapsedMs: sw.ElapsedMilliseconds),
-                XQueryErrorMapper.JsonOpts);
-        }
-        catch (XQueryRuntimeException ex)
-        {
-            var err = new QueryError(ex.ErrorCode, ex.Message, null, null, null, null);
-            return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-        }
-        catch (PhoenixmlDb.XQuery.Functions.XQueryException ex)
-        {
-            var err = new QueryError(ex.ErrorCode, ex.Message, null, null, null, null);
-            return JsonSerializer.Serialize(QueryResult.Failure(new[] { err }), XQueryErrorMapper.JsonOpts);
-        }
+        var check = VersionLint.Check(xpath, version, index, xpath: true);
+        if (QueryRunner.CheckVersion(check) is { } badVersion)
+            return new RunOutcome(badVersion).ToToolResult();
+
+        var outcome = await QueryRunner.CompileAndRunAsync(xpath, xml, null, access, check.Warnings(), cancellationToken)
+            .ConfigureAwait(false);
+        return outcome.ToToolResult();
     }
 }

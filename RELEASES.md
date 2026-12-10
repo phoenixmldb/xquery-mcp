@@ -1,5 +1,45 @@
 # xquery-mcp release notes
 
+## 3.3.1
+
+Runs on the PhoenixmlDb.XQuery 3.3.0 engine.
+
+### Transports
+- `--http` serves Streamable HTTP on `http://127.0.0.1:3001` (change it with `--urls`). Clients on the `2026-07-28` protocol are served without a session; clients that start with `initialize` get a session on the same URL. stdio stays the default.
+- Over HTTP, a request with a foreign `Host` header gets 400. A request with an `Origin` header must match the server exactly (scheme, host and port); otherwise it gets 403. `--allowed-host <name>` adds a host name. A non-loopback `--urls` prints a warning, because the server has no authentication.
+- An unknown command-line option is ignored with one warning line on stderr. A bad value for a known option stops the server with exit code 2.
+
+### File and network access
+- The run tools read no files and no network resources unless the server starts with `--allow-root <dir>` (repeatable; files under that folder only) or `--allow-network` (http and https). This covers `fn:doc`, `fn:doc-available`, `fn:unparsed-text`, `fn:collection`, `fn:json-doc`, module imports by location and schema location hints. Input given inline with `inputXml` still works.
+- A refused read keeps the engine's error code (for example `FODC0002`), and its message tells how to allow the read. A refusal without an engine code is `XMCP0007`.
+- A compile or a query that runs longer than `--timeout <seconds>` (default 30, at most 2147483) stops with `XMCP0004`. A cancelled request stops it too.
+- When every compile slot is in use and a call cannot get one, it gets `XMCP0008` ("server busy: all compile slots are in use; try again") at once or at its timeout.
+- A serialization parameter document is read under the same access rules as any other file.
+- An unexpected failure inside the server is a result with code `XMCP0009`, not a generic message.
+- `fn:error` with a code in a namespace of its own reports the code as `Q{uri}local`; standard codes stay bare (`FOER0000`).
+- `inputXml` that is not well-formed XML is a tool error with code `XML`; `variables` that is not a JSON object is a tool error with code `XMCP0002`.
+- `xml_validate_schema` does not fetch included or imported schemas, or DTDs. Give the whole schema inline.
+
+### XQuery versions
+- The run, validate, lookup, search and list tools take an optional `version` (`1.0`, `3.0`, `3.1`, `4.0`). Without it, the query's `xquery version` declaration applies.
+- `xquery_validate` rejects a feature newer than the declared version with `XMCP0005`, for example `map constructor is not in XQuery 3.0 (added in 3.1)`. An unknown version is `XMCP0006`.
+- The run tools still run such a query and list the same messages in a new `warnings` field.
+- `xpath_evaluate` takes the XPath numbering: `2.0`, `3.0`, `3.1` or `4.0`. It refuses `1.0` with `XMCP0006`.
+- Lookups show the version that added each entry. A lookup of a newer entry says `not in XQuery <v> (added in <since>)`; search and list tools leave such entries out.
+- The `since` values in the spec corpus are corrected: functions, expressions, prolog declarations, concepts and error codes that XQuery 1.0 or Functions and Operators 1.0 define now say 1.0, and the 3.0 additions say 3.0.
+- XQuery Update Facility entries show the Update Facility version (`XQuery Update Facility 1.0`). The XQuery version does not filter them, and update expressions are not rejected because of the XQuery version.
+
+### Lookups and handles
+- Lookups try the exact name first. A fallback to the closest name is marked as a fuzzy match.
+- A compile handle that the server does not hold (after a restart, on another instance, or after it leaves the cache) is a tool error: `unknown or expired handle; call xquery_compile again`. Handles do not depend on a session.
+
+### Protocol details
+- `tools/list`, `prompts/list`, `resources/list`, `resources/templates/list` and `resources/read` results carry `ttlMs` (one hour) and `cacheScope: "public"`. `tools/list` is sorted by name.
+- Every tool has a title and read-only, destructive, idempotent and open-world hints. With `--allow-root` or `--allow-network`, the run tools report `openWorldHint: true`.
+
+### Spec corpus
+- The server uses its embedded corpus unless `--corpus <dir>` (or `--spec-path`, or `XQUERY_SPEC_PATH`) names a folder.
+
 ## 1.4.0 — 2026-05-23
 
 Major release combining four shippable phases of work. Consumers upgrading from 1.0.1 will see all of these features at once.
