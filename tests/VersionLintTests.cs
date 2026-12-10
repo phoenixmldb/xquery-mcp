@@ -14,9 +14,9 @@ public class VersionLintTests
     }
 
     [Fact]
-    public void Validate_RejectsFeatureNewerThanPrologVersion()
+    public async Task Validate_RejectsFeatureNewerThanPrologVersion()
     {
-        var errors = Errors(ExecutionTools.Validate(T.Index, T.Access, "xquery version \"3.0\";\nmap { 'a': 1 }"));
+        var errors = Errors(await ExecutionTools.Validate(T.Index, T.Access, "xquery version \"3.0\";\nmap { 'a': 1 }"));
         var error = Assert.Single(errors);
         Assert.Equal("XMCP0005", error.GetProperty("code").GetString());
         Assert.Equal("map constructor is not in XQuery 3.0 (added in 3.1)", error.GetProperty("message").GetString());
@@ -24,29 +24,29 @@ public class VersionLintTests
     }
 
     [Fact]
-    public void Validate_VersionParameter_OverridesProlog()
+    public async Task Validate_VersionParameter_OverridesProlog()
     {
-        var errors = Errors(ExecutionTools.Validate(T.Index, T.Access, "xquery version \"3.1\"; 'a' || 'b'", version: "1.0"));
+        var errors = Errors(await ExecutionTools.Validate(T.Index, T.Access, "xquery version \"3.1\"; 'a' || 'b'", version: "1.0"));
         Assert.Contains(errors, e => e.GetProperty("message").GetString() ==
             "string concatenation operator (||) is not in XQuery 1.0 (added in 3.0)");
     }
 
     [Fact]
-    public void Validate_RejectsFunctionNewerThanVersion()
+    public async Task Validate_RejectsFunctionNewerThanVersion()
     {
-        var errors = Errors(ExecutionTools.Validate(T.Index, T.Access, "fn:sort((3, 1, 2))", version: "3.0"));
+        var errors = Errors(await ExecutionTools.Validate(T.Index, T.Access, "fn:sort((3, 1, 2))", version: "3.0"));
         Assert.Contains(errors, e => e.GetProperty("message").GetString() == "fn:sort is not in XQuery 3.0 (added in 3.1)");
     }
 
     [Fact]
-    public void Validate_FatArrow_IsXQuery31()
+    public async Task Validate_FatArrow_IsXQuery31()
     {
-        var errors = Errors(ExecutionTools.Validate(T.Index, T.Access, "(1, 2) => count()", version: "3.0"));
+        var errors = Errors(await ExecutionTools.Validate(T.Index, T.Access, "(1, 2) => count()", version: "3.0"));
         Assert.Contains(errors, e => e.GetProperty("message").GetString() == "arrow operator (=>) is not in XQuery 3.0 (added in 3.1)");
     }
 
     [Fact]
-    public void Validate_AcceptsXQuery10Query_WithNoFalsePositives()
+    public async Task Validate_AcceptsXQuery10Query_WithNoFalsePositives()
     {
         const string query = """
             xquery version "1.0";
@@ -64,30 +64,30 @@ public class VersionLintTests
             , if (empty(()) and exists(1 to 3)) then count(distinct-values((1, 1, 2))) else (),
             (: a comment with map { } and => and || :) tokenize("a b", " "), (1, 2) union () , $doc instance of element()
             """;
-        var json = ExecutionTools.Validate(T.Index, T.Access, query);
+        var json = await ExecutionTools.Validate(T.Index, T.Access, query);
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
     }
 
     [Fact]
-    public void Validate_NoVersion_NoCheck()
+    public async Task Validate_NoVersion_NoCheck()
     {
-        var json = ExecutionTools.Validate(T.Index, T.Access, "map { 'a': 1 } => map:size()");
+        var json = await ExecutionTools.Validate(T.Index, T.Access, "map { 'a': 1 } => map:size()");
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
     }
 
     [Fact]
-    public void Validate_UnknownVersionParameter_IsError()
+    public async Task Validate_UnknownVersionParameter_IsError()
     {
-        var error = Assert.Single(Errors(ExecutionTools.Validate(T.Index, T.Access, "1", version: "2.0")));
+        var error = Assert.Single(Errors(await ExecutionTools.Validate(T.Index, T.Access, "1", version: "2.0")));
         Assert.Equal("XMCP0006", error.GetProperty("code").GetString());
     }
 
     [Fact]
     public async Task Evaluate_RunsNewerFeature_WithWarning()
     {
-        var json = await ExecutionTools.Evaluate(T.Index, T.Access, "xquery version \"3.0\"; map:size(map { 'a': 1 })");
+        var json = await T.Evaluate(T.Index, T.Access, "xquery version \"3.0\"; map:size(map { 'a': 1 })");
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
         Assert.Equal("1", doc.RootElement.GetProperty("value").GetString());
@@ -99,7 +99,7 @@ public class VersionLintTests
     [Fact]
     public async Task Run_WarnsAgainstVersionParameter()
     {
-        var compile = CompileTools.Compile(T.Access, "for $x in (1, 2) group by $k := $x mod 2 return count($x)");
+        var compile = await CompileTools.Compile(T.Access, "for $x in (1, 2) group by $k := $x mod 2 return count($x)");
         using var cd = JsonDocument.Parse(compile);
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
@@ -113,7 +113,7 @@ public class VersionLintTests
     [Fact]
     public async Task Evaluate_NoWarnings_WhenWithinVersion()
     {
-        var json = await ExecutionTools.Evaluate(T.Index, T.Access, "xquery version \"3.1\"; map:size(map { 'a': 1 })");
+        var json = await T.Evaluate(T.Index, T.Access, "xquery version \"3.1\"; map:size(map { 'a': 1 })");
         using var doc = JsonDocument.Parse(json);
         Assert.False(doc.RootElement.TryGetProperty("warnings", out _), json);
     }
@@ -145,7 +145,7 @@ public class VersionLintTests
     [Fact]
     public async Task XPath_UsesXPathNumbering()
     {
-        var json = await ExecutionTools.EvaluateXPath(T.Index, T.Access, "'a' || 'b'", "<r/>", version: "2.0");
+        var json = await T.EvaluateXPath(T.Index, T.Access, "'a' || 'b'", "<r/>", version: "2.0");
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
         Assert.Contains("string concatenation operator (||) is not in XPath 2.0 (added in XPath 3.0)",
@@ -155,7 +155,7 @@ public class VersionLintTests
     [Fact]
     public async Task XPath_31_AcceptsMaps()
     {
-        var json = await ExecutionTools.EvaluateXPath(T.Index, T.Access, "map { 1: 2 }?1", "<r/>", version: "3.1");
+        var json = await T.EvaluateXPath(T.Index, T.Access, "map { 1: 2 }?1", "<r/>", version: "3.1");
         using var doc = JsonDocument.Parse(json);
         Assert.False(doc.RootElement.TryGetProperty("warnings", out _), json);
     }
@@ -165,7 +165,7 @@ public class VersionLintTests
     [InlineData("1.5")]
     public async Task XPath_RefusesVersionItCannotCheck(string version)
     {
-        var json = await ExecutionTools.EvaluateXPath(T.Index, T.Access, "1", "<r/>", version: version);
+        var json = await T.EvaluateXPath(T.Index, T.Access, "1", "<r/>", version: version);
         var error = Assert.Single(Errors(json));
         Assert.Equal("XMCP0006", error.GetProperty("code").GetString());
         if (version == "1.0")
@@ -173,11 +173,68 @@ public class VersionLintTests
     }
 
     [Fact]
-    public void Validate_UpdateFacilitySyntax_IsNotRejectedByXQueryVersion()
+    public async Task Validate_UpdateFacilitySyntax_IsNotRejectedByXQueryVersion()
     {
-        var json = ExecutionTools.Validate(T.Index, T.Access,
+        var json = await ExecutionTools.Validate(T.Index, T.Access,
             "xquery version \"1.0\"; copy $c := <a><b/></a> modify (delete node $c/b, rename node $c as 'z') return $c");
         using var doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
     }
+
+    [Theory]
+    [InlineData("declare variable $s := <a><b>x</b></a>; $s/b/string()")]
+    [InlineData("declare variable $a := <a b='1'/>; $a/@b/string()")]
+    [InlineData("declare variable $s := <a><b/></a>; ($s//b)[1]/name()")]
+    [InlineData("declare variable $s := <a><b/><c/></a>; $s/(b|c)/data(.)")]
+    [InlineData("<a/>/string()")]
+    public async Task Validate_FunctionCallInLastPathStep_IsNotSimpleMap(string body)
+    {
+        var json = await ExecutionTools.Validate(T.Index, T.Access, "xquery version \"1.0\"; " + body);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
+    }
+
+    [Fact]
+    public async Task XPath20_FunctionCallInLastPathStep_IsNotSimpleMap()
+    {
+        var json = await T.EvaluateXPath(T.Index, T.Access, "a/b/string()", "<a><b>x</b></a>", version: "2.0");
+        using var doc = JsonDocument.Parse(json);
+        Assert.False(doc.RootElement.TryGetProperty("warnings", out _), json);
+    }
+
+    [Theory]
+    [InlineData("(1, 2) ! string(.)")]
+    [InlineData("(1, 2)!string(.)")]
+    public void RealSimpleMap_IsStillFound(string query) =>
+        Assert.Contains(VersionLint.Detect(query, T.Index), f => f.Feature == "simple map operator (!)");
+
+    [Theory]
+    [InlineData("1 != 2")]
+    [InlineData("'!' || ''")]
+    public void NotEqualsAndStrings_AreNotSimpleMap(string query) =>
+        Assert.DoesNotContain(VersionLint.Detect(query, T.Index), f => f.Feature == "simple map operator (!)");
+
+    [Fact]
+    public async Task UserFunctionInDefaultFunctionNamespace_IsNotFn()
+    {
+        var json = await ExecutionTools.Validate(T.Index, T.Access,
+            "xquery version \"1.0\"; declare default function namespace 'urn:mine'; declare function head($a) { $a }; head(1)");
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean(), json);
+    }
+
+    [Fact]
+    public void RedeclaredMapPrefix_IsNotMapNamespace() =>
+        Assert.DoesNotContain(
+            VersionLint.Detect("declare namespace map = 'urn:mymap'; declare function map:get($x) { $x }; map:get(1)", T.Index),
+            f => f.Feature == "map:get");
+
+    [Theory]
+    [InlineData("declare namespace f = 'http://www.w3.org/2005/xpath-functions'; f:head((1, 2))", "fn:head")]
+    [InlineData("Q{http://www.w3.org/2005/xpath-functions}head((1, 2))", "fn:head")]
+    [InlineData("fn:head((1, 2))", "fn:head")]
+    [InlineData("head((1, 2))", "fn:head")]
+    [InlineData("map:size(map { })", "map:size")]
+    public void FunctionInRealNamespace_IsChecked(string query, string feature) =>
+        Assert.Contains(VersionLint.Detect(query, T.Index), f => f.Feature == feature);
 }

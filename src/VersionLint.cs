@@ -105,6 +105,12 @@ public static class XPathVersions
 /// <c>$x =&gt; f()</c> into the call <c>f($x)</c>. A call whose source text does not start with
 /// its own name is therefore an arrow call (3.1), and one written with <c>=!&gt;</c> is the
 /// 4.0 mapping arrow.</para>
+/// <para>A function call is resolved to its namespace URI from the prolog's declarations
+/// (namespace declarations, module imports, the default function namespace, EQNames) and
+/// checked only in the fn, map, array and math namespaces.</para>
+/// <para>The parser also builds a simple map for a function call in the last step of a
+/// path (<c>$s/b/string()</c>), so "!" counts only when the node's source text holds a '!'
+/// operator outside literals and comments, as for "=&gt;".</para>
 /// <para>Nodes the parser adds itself (for example the <c>string-join</c> around an
 /// attribute value template) carry no source location and are skipped.</para>
 /// </remarks>
@@ -144,14 +150,30 @@ public static class VersionLint
             [typeof(KeywordArgument)] = ("keyword argument (name := value)", "4.0"),
         };
 
-    private static readonly Dictionary<string, string> FunctionPrefixes = new(StringComparer.Ordinal)
+    private const string FnNamespace = "http://www.w3.org/2005/xpath-functions";
+
+    /// <summary>The namespaces whose functions the corpus documents, and the corpus prefix of each.</summary>
+    private static readonly Dictionary<string, string> FunctionNamespaces = new(StringComparer.Ordinal)
     {
-        [""] = "fn",
-        ["fn"] = "fn",
-        ["map"] = "map",
-        ["array"] = "array",
-        ["math"] = "math",
+        [FnNamespace] = "fn",
+        ["http://www.w3.org/2005/xpath-functions/map"] = "map",
+        ["http://www.w3.org/2005/xpath-functions/array"] = "array",
+        ["http://www.w3.org/2005/xpath-functions/math"] = "math",
     };
+
+    /// <summary>The prefixes every query has without declaring them (XQuery 3.1 section 2.1.1).</summary>
+    private static readonly Dictionary<string, string> PredeclaredPrefixes = new(StringComparer.Ordinal)
+    {
+        ["fn"] = FnNamespace,
+        ["map"] = "http://www.w3.org/2005/xpath-functions/map",
+        ["array"] = "http://www.w3.org/2005/xpath-functions/array",
+        ["math"] = "http://www.w3.org/2005/xpath-functions/math",
+        ["local"] = "http://www.w3.org/2005/xquery-local-functions",
+        ["xs"] = "http://www.w3.org/2001/XMLSchema",
+    };
+
+    /// <summary>The prefix the parser gives a "declare default function namespace" declaration.</summary>
+    private const string DefaultFunctionPrefix = "##default-function";
 
     /// <summary>The version a query declares in its prolog, or null.</summary>
     public static string? PrologVersion(string query)
@@ -231,6 +253,7 @@ public static class VersionLint
             return []; // the compile step reports the syntax error
         }
 
+        var bindings = PrologBindings(ast);
         var findings = new List<VersionFinding>();
         var reported = new HashSet<string>(StringComparer.Ordinal);
         var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
@@ -247,8 +270,17 @@ public static class VersionLint
             if (at is null)
                 return; // added by the parser, not written by the user
 
-            if (SyntaxRules.TryGetValue(node.GetType(), out var rule))
+            if (node is SimpleMapExpression)
+            {
+                // The parser also builds a SimpleMapExpression for a function call in the last
+                // step of a path ($s/b/string()), which is XQuery 1.0. Only a written '!' counts.
+                if (HasOperator(SourceText(query, at), "!"))
+                    Add("simple map operator (!)", "3.0", at);
+            }
+            else if (SyntaxRules.TryGetValue(node.GetType(), out var rule))
+            {
                 Add(rule.Feature, rule.Since, at);
+            }
 
             switch (node)
             {
@@ -257,10 +289,10 @@ public static class VersionLint
                     break;
                 case FunctionCallExpression call:
                     CheckArrow(query, call, at, Add);
-                    CheckFunction(index, call.Name.Prefix, call.Name.LocalName, at, Add);
+                    CheckFunction(index, ResolveFunction(bindings, call.Name.Prefix, SourceText(query, at)), call.Name.LocalName, at, Add);
                     break;
                 case NamedFunctionRef reference:
-                    CheckFunction(index, reference.Name.Prefix, reference.Name.LocalName, at, Add);
+                    CheckFunction(index, ResolveFunction(bindings, reference.Name.Prefix, SourceText(query, at)), reference.Name.LocalName, at, Add);
                     break;
             }
         }
@@ -312,6 +344,94 @@ public static class VersionLint
         return findings;
     }
 
+    /// <summary>The source text of a node, or empty when its span is not usable.</summary>
+    private static string SourceText(string query, SourceLocation at) =>
+        at.StartIndex < 0 || at.EndIndex < at.StartIndex || at.EndIndex >= query.Length
+            ? ""
+            : query.Substring(at.StartIndex, at.EndIndex - at.StartIndex + 1);
+
+    /// <summary>
+    /// Whether <paramref name="text"/> holds the operator <paramref name="op"/> ("!" or "=>")
+    /// outside string literals and comments. "!" does not count in "!=" or "=!>".
+    /// </summary>
+    internal static bool HasOperator(string text, string op)
+    {
+        var depth = 0; // comment nesting
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (depth > 0)
+            {
+                if (c == '(' && i + 1 < text.Length && text[i + 1] == ':') { depth++; i++; }
+                else if (c == ':' && i + 1 < text.Length && text[i + 1] == ')') { depth--; i++; }
+                continue;
+            }
+            if (c == '(' && i + 1 < text.Length && text[i + 1] == ':') { depth = 1; i++; continue; }
+            if (c is '"' or '\'')
+            {
+                // A doubled quote inside a literal is an escaped quote.
+                for (i++; i < text.Length; i++)
+                {
+                    if (text[i] != c)
+                        continue;
+                    if (i + 1 < text.Length && text[i + 1] == c) { i++; continue; }
+                    break;
+                }
+                continue;
+            }
+            if (op == "!" && c == '!')
+            {
+                var next = i + 1 < text.Length ? text[i + 1] : '\0';
+                var prev = i > 0 ? text[i - 1] : '\0';
+                if (next != '=' && !(prev == '=' && next == '>'))
+                    return true;
+            }
+            else if (op == "=>" && c == '=' && i + 1 < text.Length && text[i + 1] == '>')
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>The prefix bindings the prolog declares, including the default function namespace.</summary>
+    private static Dictionary<string, string> PrologBindings(XQueryExpression ast)
+    {
+        var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (ast is ModuleExpression module)
+        {
+            foreach (var declaration in module.Declarations)
+            {
+                switch (declaration)
+                {
+                    case NamespaceDeclarationExpression { Prefix: { } prefix, Uri: { } uri }:
+                        bindings[prefix] = uri;
+                        break;
+                    case ModuleImportExpression { Prefix: { Length: > 0 } prefix, NamespaceUri: { } uri }:
+                        bindings[prefix] = uri;
+                        break;
+                }
+            }
+        }
+        return bindings;
+    }
+
+    /// <summary>The namespace URI of a function name as written, or null when it cannot be resolved.</summary>
+    private static string? ResolveFunction(Dictionary<string, string> bindings, string? prefix, string text)
+    {
+        var trimmed = text.TrimStart();
+        if (string.IsNullOrEmpty(prefix) && trimmed.StartsWith("Q{", StringComparison.Ordinal))
+        {
+            var close = trimmed.IndexOf('}', StringComparison.Ordinal);
+            return close < 0 ? null : trimmed[2..close].Trim();
+        }
+        if (string.IsNullOrEmpty(prefix))
+            return bindings.TryGetValue(DefaultFunctionPrefix, out var defaultUri) ? defaultUri : FnNamespace;
+        if (bindings.TryGetValue(prefix, out var uri))
+            return uri;
+        return PredeclaredPrefixes.GetValueOrDefault(prefix);
+    }
+
     private static void CheckArrow(string query, FunctionCallExpression call, SourceLocation at, Action<string, string, SourceLocation?> add)
     {
         if (at.StartIndex < 0 || at.EndIndex < at.StartIndex || at.EndIndex >= query.Length)
@@ -320,15 +440,17 @@ public static class VersionLint
         var lexical = string.IsNullOrEmpty(call.Name.Prefix) ? call.Name.LocalName : call.Name.Prefix + ":" + call.Name.LocalName;
         if (text.StartsWith(lexical, StringComparison.Ordinal) || text.StartsWith("Q{", StringComparison.Ordinal))
             return;
-        if (text.Contains("=!>", StringComparison.Ordinal))
+        if (text.ToString().Contains("=!>", StringComparison.Ordinal))
             add("mapping arrow operator (=!>)", "4.0", at);
-        else if (text.Contains("=>", StringComparison.Ordinal))
+        else if (HasOperator(text.ToString(), "=>"))
             add("arrow operator (=>)", "3.1", at);
     }
 
-    private static void CheckFunction(SpecIndex index, string? prefix, string local, SourceLocation at, Action<string, string, SourceLocation?> add)
+    private static void CheckFunction(SpecIndex index, string? namespaceUri, string local, SourceLocation at, Action<string, string, SourceLocation?> add)
     {
-        if (!FunctionPrefixes.TryGetValue(prefix ?? "", out var ns))
+        // Only functions in the real fn, map, array and math namespaces: a user function in a
+        // default function namespace of its own, or under a redeclared "map" prefix, is not one.
+        if (namespaceUri is null || !FunctionNamespaces.TryGetValue(namespaceUri, out var ns))
             return;
         var entry = index.LookupExact($"{ns}-{local}");
         if (entry is null || entry.Category != "function")

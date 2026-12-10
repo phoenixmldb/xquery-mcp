@@ -1,5 +1,8 @@
 using System.Text;
 using System.Text.Json;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using ModelContextProtocol.Protocol;
 using PhoenixmlDb.XQuery;
 using PhoenixmlDb.XQuery.Execution;
 using PhoenixmlDb.XQuery.Security;
@@ -7,9 +10,27 @@ using XQueryMcpServer.Models;
 
 namespace XQueryMcpServer;
 
+/// <summary>A tool's JSON result, and whether it is a tool error (bad input, unknown handle).</summary>
+internal readonly record struct RunOutcome(string Json, bool IsError = false)
+{
+    public CallToolResult ToToolResult() => new()
+    {
+        IsError = IsError ? true : null,
+        Content = [new TextContentBlock { Text = Json }],
+    };
+
+    public static implicit operator RunOutcome(string json) => new(json);
+}
+
+/// <summary>A failure found inside a run, which ends it with this outcome.</summary>
+internal sealed class RunFailure(RunOutcome outcome) : Exception(outcome.Json)
+{
+    public RunOutcome Outcome { get; } = outcome;
+}
+
 /// <summary>
 /// The compile and run steps every run tool shares: the resource policy, the timeout, the
-/// request's cancellation, and the version warnings.
+/// request's cancellation, the bounded compile queue, and the version warnings.
 /// </summary>
 internal static class QueryRunner
 {
@@ -20,25 +41,51 @@ internal static class QueryRunner
     internal const string NewerThanVersion = "XMCP0005";
     internal const string UnknownVersion = "XMCP0006";
 
+    /// <summary>The code for input XML that does not parse (the same code xslt-mcp uses).</summary>
+    internal const string BadXml = "XML";
+
+    /// <summary>
+    /// At most this many compiles run at once. The engine does not observe cancellation while it
+    /// fetches an imported module (3.3.0), so a compile that passed its deadline can keep running
+    /// after its request has ended. A compile slot is released only when the compile really ends,
+    /// so such compiles cannot pile up without bound.
+    /// </summary>
+    internal static readonly SemaphoreSlim CompileSlots = new(Environment.ProcessorCount, Environment.ProcessorCount);
+
+    /// <summary>
+    /// The engine's own reader of a query's serialization options that reads a declared
+    /// <c>output:parameter-document</c> under a resource policy. XQueryFacade uses it for
+    /// <c>EvaluateAsync</c> with <c>ResourcePolicy</c> set; the public overloads read the
+    /// document with no policy, so they are never called. Null if a later engine drops it: then a
+    /// query that may declare a parameter document is refused (see <see cref="SerializationFor"/>).
+    /// </summary>
+    internal static readonly MethodInfo? PolicyAwareSerializationReader = typeof(XQueryFacade).GetMethod(
+        "DetectSerializationOptions",
+        BindingFlags.NonPublic | BindingFlags.Static,
+        [typeof(string), typeof(Uri), typeof(ResourcePolicy), typeof(OutputMethod)]);
+
     internal static string Serialize(QueryResult result) =>
         JsonSerializer.Serialize(result, XQueryErrorMapper.JsonOpts);
 
     internal static string Fail(string code, string message) =>
         Serialize(QueryResult.Failure([new QueryError(code, message)]));
 
-    /// <summary>A failure result for invalid <c>variables</c> JSON, or null when it is valid.</summary>
-    internal static string? CheckVariables(string? variables)
+    /// <summary>A tool error for invalid <c>variables</c> (not JSON, or not a JSON object), or null when valid.</summary>
+    internal static RunOutcome? CheckVariables(string? variables)
     {
         if (string.IsNullOrEmpty(variables))
             return null;
         try
         {
-            JsonDocument.Parse(variables).Dispose();
+            using var doc = JsonDocument.Parse(variables);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return new RunOutcome(Fail(BadVariables,
+                    $"variables must be a JSON object such as {{\"name\": \"value\"}}, not a JSON {doc.RootElement.ValueKind.ToString().ToLowerInvariant()}."), IsError: true);
             return null;
         }
         catch (JsonException ex)
         {
-            return Fail(BadVariables, $"Invalid variables JSON: {ex.Message}");
+            return new RunOutcome(Fail(BadVariables, $"Invalid variables JSON: {ex.Message}"), IsError: true);
         }
     }
 
@@ -61,10 +108,55 @@ internal static class QueryRunner
     internal static QueryEngine Engine(RunAccess access, XdmDocumentStore? store = null) =>
         new(nodeProvider: store, documentResolver: store) { ResourcePolicy = access.Policy };
 
+    /// <summary>The timeout failure.</summary>
+    internal static string TimeoutFailure(RunAccess access, string what) => Fail(TimedOut,
+        $"The {what} did not finish in {access.Timeout.TotalSeconds:0} seconds and was stopped. " +
+        "The server operator sets the limit with --timeout <seconds>.");
+
     /// <summary>
-    /// Compiles under the server's policy. Returns the failure JSON, or null and the result.
+    /// Compiles under the server's policy, its timeout and the request's cancellation, through
+    /// the bounded compile queue.
     /// </summary>
-    internal static (string? Failure, QueryCompilationResult? Result) Compile(string query, RunAccess access, CancellationToken cancellationToken)
+    /// <exception cref="OperationCanceledException">The client cancelled the request.</exception>
+    internal static async Task<(string? Failure, QueryCompilationResult? Result)> CompileAsync(
+        string query, RunAccess access, CancellationToken cancellationToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(access.Timeout);
+        try
+        {
+            return await CompileWithinAsync(query, access, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return (TimeoutFailure(access, "compile"), null);
+        }
+    }
+
+    /// <summary>
+    /// Compiles within a deadline the caller owns. Returns when <paramref name="token"/> is
+    /// cancelled even if the engine has not stopped; the compile slot stays taken until it does.
+    /// </summary>
+    internal static async Task<(string? Failure, QueryCompilationResult? Result)> CompileWithinAsync(
+        string query, RunAccess access, CancellationToken token)
+    {
+        await CompileSlots.WaitAsync(token).ConfigureAwait(false);
+        Task<(string?, QueryCompilationResult?)> compile;
+        try
+        {
+            compile = Task.Run(() => Compile(query, access, token), CancellationToken.None);
+        }
+        catch
+        {
+            CompileSlots.Release();
+            throw;
+        }
+        _ = compile.ContinueWith(static _ => CompileSlots.Release(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return await compile.WaitAsync(token).ConfigureAwait(false);
+    }
+
+    private static (string? Failure, QueryCompilationResult? Result) Compile(string query, RunAccess access, CancellationToken cancellationToken)
     {
         try
         {
@@ -89,14 +181,57 @@ internal static class QueryRunner
         }
     }
 
-    /// <summary>Runs a compiled plan against optional inline input and variables.</summary>
-    internal static async Task<string> RunPlanAsync(
-        ExecutionPlan plan, string? baseUri, string? inputXml, string? variables, CancellationToken cancellationToken, RunAccess access)
+    /// <summary>
+    /// The serialization options the query's prolog declares. A declared parameter document is
+    /// read by the engine under the server's policy, whatever form the declaration takes.
+    /// </summary>
+    private static SerializationOptions SerializationFor(string query, string? baseUri, RunAccess access)
     {
+        var staticBase = baseUri is null ? null : new Uri(baseUri);
+        if (PolicyAwareSerializationReader is null)
+        {
+            // Fail closed: without the policy-aware reader, a query that can name a parameter
+            // document (in any form, the local name is always written out) is refused.
+            if (query.Contains("parameter-document", StringComparison.Ordinal))
+                throw new RunFailure(Fail(AccessRefused,
+                    "This server cannot read serialization parameter documents under its access policy. " + access.DeniedHint));
+            return XQueryFacade.DetectSerializationOptions(query, staticBase);
+        }
+
+        try
+        {
+            return (SerializationOptions)PolicyAwareSerializationReader.Invoke(null, [query, staticBase, access.Policy, OutputMethod.Adaptive])!;
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Runs a compiled plan against optional inline input and variables, and serializes the
+    /// result with the options the query declares.
+    /// </summary>
+    internal static async Task<string> RunPlanAsync(
+        string query, ExecutionPlan plan, string? baseUri, string? inputXml, string? variables, CancellationToken cancellationToken, RunAccess access)
+    {
+        var options = SerializationFor(query, baseUri, access);
         var store = new XdmDocumentStore();
         object? doc = null;
         if (!string.IsNullOrEmpty(inputXml))
-            doc = store.LoadFromString(inputXml);
+        {
+            try
+            {
+                doc = store.LoadFromString(inputXml);
+            }
+            catch (System.Xml.XmlException ex)
+            {
+                throw new RunFailure(new RunOutcome(Serialize(QueryResult.Failure([new QueryError(BadXml,
+                    $"inputXml is not well-formed XML: {ex.Message}",
+                    ex.LineNumber > 0 ? ex.LineNumber : null, ex.LinePosition > 0 ? ex.LinePosition : null)])), IsError: true));
+            }
+        }
 
         var engine = Engine(access, store);
         using var ctx = engine.CreateContext(
@@ -110,26 +245,37 @@ internal static class QueryRunner
         XQueryErrorMapper.BindVariables(ctx, variables);
 
         var sb = new StringBuilder();
+        var first = true;
         await foreach (var item in plan.ExecuteAsync(ctx).WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            sb.Append(XQueryResultSerializer.Serialize(item, store));
+            if (!first && options.ItemSeparator != null)
+                sb.Append(options.ItemSeparator);
+            sb.Append(XQueryResultSerializer.Serialize(item, store, options));
+            first = false;
         }
         return sb.ToString();
     }
 
-    /// <summary>Evaluates a query with the engine facade (its serialization rules) under the policy.</summary>
-    internal static Task<string> EvaluateAsync(string query, string? inputXml, RunAccess access, CancellationToken cancellationToken)
-    {
-        var facade = new XQueryFacade { ResourcePolicy = access.Policy };
-        return facade.EvaluateAsync(query, inputXml, cancellationToken: cancellationToken);
-    }
+    /// <summary>
+    /// Compiles once and runs, both within one deadline (the server timeout) and the request's
+    /// cancellation. Compile errors come back with their locations.
+    /// </summary>
+    internal static Task<RunOutcome> CompileAndRunAsync(
+        string query, string? inputXml, string? variables, RunAccess access, IReadOnlyList<string> warnings, CancellationToken cancellationToken) =>
+        ExecuteAsync(async token =>
+        {
+            var (failure, compiled) = await CompileWithinAsync(query, access, token).ConfigureAwait(false);
+            if (failure != null)
+                throw new RunFailure(failure);
+            return await RunPlanAsync(query, compiled!.ExecutionPlan!, compiled.BaseUri, inputXml, variables, token, access).ConfigureAwait(false);
+        }, access, warnings, cancellationToken);
 
     /// <summary>
     /// Runs <paramref name="work"/> under the server timeout and the request's cancellation, and
-    /// turns its value or its engine error into the tool's JSON result.
+    /// turns its value or its error into the tool's result.
     /// </summary>
     /// <exception cref="OperationCanceledException">The client cancelled the request.</exception>
-    internal static async Task<string> ExecuteAsync(
+    internal static async Task<RunOutcome> ExecuteAsync(
         Func<CancellationToken, Task<string>> work,
         RunAccess access,
         IReadOnlyList<string> warnings,
@@ -152,9 +298,11 @@ internal static class QueryRunner
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return Fail(TimedOut,
-                $"The query did not finish in {access.Timeout.TotalSeconds:0} seconds and was stopped. " +
-                "The server operator sets the limit with --timeout <seconds>.");
+            return TimeoutFailure(access, "query");
+        }
+        catch (RunFailure failure)
+        {
+            return failure.Outcome;
         }
         catch (ResourceAccessDeniedException denied)
         {
@@ -169,6 +317,10 @@ internal static class QueryRunner
         {
             return Fail(ex.ErrorCode, WithHint(ex, access));
         }
+        catch (ArgumentException ex) when (ex.ParamName == "variablesJson")
+        {
+            return new RunOutcome(Fail(BadVariables, ex.Message), IsError: true);
+        }
     }
 
     /// <summary>
@@ -179,7 +331,8 @@ internal static class QueryRunner
         FindDenied(ex) != null || IsPolicyRefusal(ex.Message) ? ex.Message + " " + access.DeniedHint : ex.Message;
 
     private static bool IsPolicyRefusal(string? message) =>
-        message != null && message.Contains("Resource policy denied", StringComparison.Ordinal);
+        message != null && (message.Contains("Resource policy denied", StringComparison.Ordinal)
+            || message.Contains("not allowed by the resource policy", StringComparison.Ordinal));
 
     private static ResourceAccessDeniedException? FindDenied(Exception? ex)
     {

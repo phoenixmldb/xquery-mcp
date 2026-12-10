@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using PhoenixmlDb.XQuery;
 using PhoenixmlDb.XQuery.Execution;
@@ -22,7 +23,7 @@ public static class ExecutionTools
         "When the query uses a feature newer than its declared version, it still runs and 'warnings' lists the features. " +
         "File and network reads (fn:doc, fn:unparsed-text, fn:collection, module imports by location) are refused " +
         "unless the server was started with --allow-root or --allow-network; pass input inline with inputXml.")]
-    public static async Task<string> Evaluate(
+    public static async Task<CallToolResult> Evaluate(
         SpecIndex index,
         RunAccess access,
         [Description("XQuery expression to execute")] string query,
@@ -40,23 +41,15 @@ public static class ExecutionTools
         ArgumentNullException.ThrowIfNull(query);
 
         if (QueryRunner.CheckVariables(variables) is { } badVariables)
-            return badVariables;
+            return badVariables.ToToolResult();
         var check = VersionLint.Check(query, version, index);
         if (QueryRunner.CheckVersion(check) is { } badVersion)
-            return badVersion;
+            return new RunOutcome(badVersion).ToToolResult();
 
-        // Pre-validate so syntax and static errors come back with locations.
-        var (failure, compiled) = QueryRunner.Compile(query, access, cancellationToken);
-        if (failure != null)
-            return failure;
-
-        // With variables, run the compiled plan so they can be bound; without, use the facade,
-        // which applies the query's own serialization declarations.
-        return await QueryRunner.ExecuteAsync(
-            string.IsNullOrEmpty(variables)
-                ? ct => QueryRunner.EvaluateAsync(query, inputXml, access, ct)
-                : ct => QueryRunner.RunPlanAsync(compiled!.ExecutionPlan!, compiled.BaseUri, inputXml, variables, ct, access),
-            access, check.Warnings(), cancellationToken).ConfigureAwait(false);
+        // One compile, then the run, both within the server timeout.
+        var outcome = await QueryRunner.CompileAndRunAsync(query, inputXml, variables, access, check.Warnings(), cancellationToken)
+            .ConfigureAwait(false);
+        return outcome.ToToolResult();
     }
 
     [McpServerTool(Name = "xquery_test", Title = "Test XQuery result", ReadOnly = true, Destructive = false,
@@ -75,7 +68,8 @@ public static class ExecutionTools
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expected);
-        var evalJson = await Evaluate(index, access, query, inputXml, variables, version, cancellationToken).ConfigureAwait(false);
+        var evalResult = await Evaluate(index, access, query, inputXml, variables, version, cancellationToken).ConfigureAwait(false);
+        var evalJson = ((TextContentBlock)evalResult.Content[0]).Text;
         using var doc = JsonDocument.Parse(evalJson);
         if (!doc.RootElement.GetProperty("ok").GetBoolean())
             return JsonSerializer.Serialize(new
@@ -141,7 +135,7 @@ public static class ExecutionTools
         "Validate an XQuery expression without executing it. Returns a JSON result with 'ok' true on success, or 'errors' with code/line/column/snippet on failure. " +
         "When a version is declared (the 'version' argument, else the prolog's 'xquery version'), a feature newer than that version " +
         "is an error XMCP0005 that names the feature and the version that added it.")]
-    public static string Validate(
+    public static async Task<string> Validate(
         SpecIndex index,
         RunAccess access,
         [Description("XQuery expression to validate")] string query,
@@ -157,7 +151,7 @@ public static class ExecutionTools
             return badVersion;
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var (failure, _) = QueryRunner.Compile(query, access, cancellationToken);
+        var (failure, _) = await QueryRunner.CompileAsync(query, access, cancellationToken).ConfigureAwait(false);
         sw.Stop();
         var versionErrors = QueryRunner.VersionErrors(check, query);
         if (failure != null)
@@ -225,7 +219,7 @@ public static class ExecutionTools
         Idempotent = true, OpenWorld = false), Description(
         "Evaluate an XPath expression against XML input. Returns a JSON result with 'ok', 'value', 'count', 'elapsedMs', or 'errors' with code+location. " +
         "With a version, 'warnings' lists features newer than it. File and network reads are refused unless the server allows them.")]
-    public static async Task<string> EvaluateXPath(
+    public static async Task<CallToolResult> EvaluateXPath(
         SpecIndex index,
         RunAccess access,
         [Description("XPath expression to evaluate")] string xpath,
@@ -241,14 +235,10 @@ public static class ExecutionTools
 
         var check = VersionLint.Check(xpath, version, index, xpath: true);
         if (QueryRunner.CheckVersion(check) is { } badVersion)
-            return badVersion;
+            return new RunOutcome(badVersion).ToToolResult();
 
-        var (failure, _) = QueryRunner.Compile(xpath, access, cancellationToken);
-        if (failure != null)
-            return failure;
-
-        return await QueryRunner.ExecuteAsync(
-            ct => QueryRunner.EvaluateAsync(xpath, xml, access, ct),
-            access, check.Warnings(), cancellationToken).ConfigureAwait(false);
+        var outcome = await QueryRunner.CompileAndRunAsync(xpath, xml, null, access, check.Warnings(), cancellationToken)
+            .ConfigureAwait(false);
+        return outcome.ToToolResult();
     }
 }

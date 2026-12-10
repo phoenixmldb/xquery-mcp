@@ -20,6 +20,16 @@ internal static class T
         return Text(result);
     }
 
+    /// <summary>xquery_evaluate, returning the text of its result.</summary>
+    public static async Task<string> Evaluate(SpecIndex index, RunAccess access, string query, string? inputXml = null,
+        string? variables = null, string? version = null, CancellationToken cancellationToken = default) =>
+        Text(await ExecutionTools.Evaluate(index, access, query, inputXml, variables, version, cancellationToken));
+
+    /// <summary>xpath_evaluate, returning the text of its result.</summary>
+    public static async Task<string> EvaluateXPath(SpecIndex index, RunAccess access, string xpath, string xml,
+        string? version = null, CancellationToken cancellationToken = default) =>
+        Text(await ExecutionTools.EvaluateXPath(index, access, xpath, xml, version, cancellationToken));
+
     public static string Text(CallToolResult result) =>
         Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
 }

@@ -41,7 +41,7 @@ public static class CompileTools
         "The same query always produces the same handle (SHA256-based) — calling compile twice is idempotent. " +
         "Handles are kept in this server process only: after a restart, on another server instance, or once evicted " +
         "from the cache, xquery_run reports the handle as unknown or expired, and xquery_compile must be called again.")]
-    public static string Compile(
+    public static async Task<string> Compile(
         RunAccess access,
         [Description("XQuery expression to compile (may include a full prolog)")] string query,
         CancellationToken cancellationToken = default)
@@ -53,7 +53,7 @@ public static class CompileTools
         if (Cache.ContainsKey(handle))
             return JsonSerializer.Serialize(new { ok = true, handle }, XQueryErrorMapper.JsonOpts);
 
-        var (failure, compiled) = QueryRunner.Compile(query, access, cancellationToken);
+        var (failure, compiled) = await QueryRunner.CompileAsync(query, access, cancellationToken).ConfigureAwait(false);
         if (failure != null)
             return failure;
 
@@ -97,15 +97,16 @@ public static class CompileTools
             };
         }
 
-        var json = QueryRunner.CheckVariables(variables);
-        if (json is null)
-        {
-            var check = VersionLint.Check(cached.QueryText, version, index);
-            json = QueryRunner.CheckVersion(check) ?? await QueryRunner.ExecuteAsync(
-                ct => QueryRunner.RunPlanAsync(cached.Plan, cached.BaseUri, inputXml, variables, ct, access),
-                access, check.Warnings(), cancellationToken).ConfigureAwait(false);
-        }
+        if (QueryRunner.CheckVariables(variables) is { } badVariables)
+            return badVariables.ToToolResult();
 
-        return new CallToolResult { Content = [new TextContentBlock { Text = json }] };
+        var check = VersionLint.Check(cached.QueryText, version, index);
+        if (QueryRunner.CheckVersion(check) is { } badVersion)
+            return new RunOutcome(badVersion).ToToolResult();
+
+        var outcome = await QueryRunner.ExecuteAsync(
+            ct => QueryRunner.RunPlanAsync(cached.QueryText, cached.Plan, cached.BaseUri, inputXml, variables, ct, access),
+            access, check.Warnings(), cancellationToken).ConfigureAwait(false);
+        return outcome.ToToolResult();
     }
 }

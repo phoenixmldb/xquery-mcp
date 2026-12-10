@@ -9,7 +9,7 @@ public class CompileToolsTests
     [Fact]
     public async Task Compile_Then_Run_ReturnsResult()
     {
-        var compileJson = CompileTools.Compile(T.Access, "1 + 2");
+        var compileJson = await CompileTools.Compile(T.Access, "1 + 2");
         using var cd = JsonDocument.Parse(compileJson);
         Assert.True(cd.RootElement.GetProperty("ok").GetBoolean());
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
@@ -23,7 +23,7 @@ public class CompileToolsTests
     [Fact]
     public async Task Compile_Then_Run_WithExternalVariable_BindsValue()
     {
-        var compileJson = CompileTools.Compile(T.Access, "declare variable $x external; $x + 1");
+        var compileJson = await CompileTools.Compile(T.Access, "declare variable $x external; $x + 1");
         using var cd = JsonDocument.Parse(compileJson);
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
@@ -42,7 +42,7 @@ public class CompileToolsTests
     [Fact]
     public async Task IntegralVariable_BindsAsInteger_NotDouble()
     {
-        var compileJson = CompileTools.Compile(T.Access, "declare variable $x external; $x + 1");
+        var compileJson = await CompileTools.Compile(T.Access, "declare variable $x external; $x + 1");
         using var cd = JsonDocument.Parse(compileJson);
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
@@ -60,7 +60,7 @@ public class CompileToolsTests
     [Fact]
     public async Task NonIntegralVariable_StaysDouble_AndSerializesInExponentialForm()
     {
-        var compileJson = CompileTools.Compile(T.Access, "declare variable $x external; $x + 0.5");
+        var compileJson = await CompileTools.Compile(T.Access, "declare variable $x external; $x + 0.5");
         using var cd = JsonDocument.Parse(compileJson);
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
@@ -83,10 +83,10 @@ public class CompileToolsTests
     }
 
     [Fact]
-    public void Compile_SameQuery_ReturnsSameHandle()
+    public async Task Compile_SameQuery_ReturnsSameHandle()
     {
-        var a = CompileTools.Compile(T.Access, "1 + 2");
-        var b = CompileTools.Compile(T.Access, "1 + 2");
+        var a = await CompileTools.Compile(T.Access, "1 + 2");
+        var b = await CompileTools.Compile(T.Access, "1 + 2");
         using var da = JsonDocument.Parse(a);
         using var db = JsonDocument.Parse(b);
         Assert.Equal(

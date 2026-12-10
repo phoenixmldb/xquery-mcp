@@ -39,7 +39,7 @@ public sealed class RunAccessTests : IDisposable
     public async Task Doc_IsRefused_ByDefault()
     {
         var file = Path.Combine(_root, "a.xml");
-        var json = await ExecutionTools.Evaluate(T.Index, T.Access, $"doc('{Uri(file)}')/r/string()");
+        var json = await T.Evaluate(T.Index, T.Access, $"doc('{Uri(file)}')/r/string()");
         var (ok, _, code) = Read(json);
         Assert.False(ok, json);
         // The engine's own code stays; the message tells how to allow the read.
@@ -48,15 +48,15 @@ public sealed class RunAccessTests : IDisposable
     }
 
     [Fact]
-    public void ModuleImportByLocation_IsRefused_ByDefault_WithHint()
+    public async Task ModuleImportByLocation_IsRefused_ByDefault_WithHint()
     {
         var module = Path.Combine(_root, "m.xqm");
         File.WriteAllText(module, "module namespace m = 'urn:m'; declare function m:f() { 1 };");
-        var json = ExecutionTools.Validate(T.Index, T.Access, $"import module namespace m = 'urn:m' at '{Uri(module)}'; m:f()");
+        var json = await ExecutionTools.Validate(T.Index, T.Access, $"import module namespace m = 'urn:m' at '{Uri(module)}'; m:f()");
         Assert.False(Read(json).Ok, json);
         Assert.Contains("--allow-root", json, StringComparison.Ordinal);
 
-        var allowed = ExecutionTools.Validate(T.Index, new RunAccess([_root], false, TimeSpan.FromSeconds(30)),
+        var allowed = await ExecutionTools.Validate(T.Index, new RunAccess([_root], false, TimeSpan.FromSeconds(30)),
             $"import module namespace m = 'urn:m' at '{Uri(module)}'; m:f()");
         Assert.True(Read(allowed).Ok, allowed);
     }
@@ -64,10 +64,10 @@ public sealed class RunAccessTests : IDisposable
     [Fact]
     public async Task RefusalWithoutEngineCode_IsXmcp0007()
     {
-        var json = await QueryRunner.ExecuteAsync(
+        var json = (await QueryRunner.ExecuteAsync(
             _ => throw new PhoenixmlDb.XQuery.Security.ResourceAccessDeniedException(
                 "file:///x", PhoenixmlDb.XQuery.Security.ResourceAccessKind.ReadDocument, "test"),
-            T.Access, [], CancellationToken.None);
+            T.Access, [], CancellationToken.None)).Json;
         var (ok, _, code) = Read(json);
         Assert.False(ok);
         Assert.Equal("XMCP0007", code);
@@ -78,7 +78,7 @@ public sealed class RunAccessTests : IDisposable
     public async Task UnparsedText_IsRefused_ByDefault()
     {
         var file = Path.Combine(_root, "t.txt");
-        var (ok, _, _) = Read(await ExecutionTools.Evaluate(T.Index, T.Access, $"unparsed-text('{Uri(file)}')"));
+        var (ok, _, _) = Read(await T.Evaluate(T.Index, T.Access, $"unparsed-text('{Uri(file)}')"));
         Assert.False(ok);
     }
 
@@ -87,7 +87,7 @@ public sealed class RunAccessTests : IDisposable
     {
         // The variables path runs a compiled plan on its own engine; it must carry the policy too.
         var file = Path.Combine(_root, "a.xml");
-        var json = await ExecutionTools.Evaluate(T.Index, T.Access,
+        var json = await T.Evaluate(T.Index, T.Access,
             $"declare variable $x external; doc('{Uri(file)}')/r/string()", variables: """{"x": 1}""");
         Assert.False(Read(json).Ok, json);
     }
@@ -97,12 +97,12 @@ public sealed class RunAccessTests : IDisposable
     {
         var access = new RunAccess([_root], allowNetwork: false, TimeSpan.FromSeconds(30));
         var file = Path.Combine(_root, "a.xml");
-        var json = await ExecutionTools.Evaluate(T.Index, access, $"doc('{Uri(file)}')/r/string()");
+        var json = await T.Evaluate(T.Index, access, $"doc('{Uri(file)}')/r/string()");
         var (ok, value, _) = Read(json);
         Assert.True(ok, json);
         Assert.Equal("inside", value);
 
-        var text = await ExecutionTools.Evaluate(T.Index, access, $"unparsed-text('{Uri(Path.Combine(_root, "t.txt"))}')");
+        var text = await T.Evaluate(T.Index, access, $"unparsed-text('{Uri(Path.Combine(_root, "t.txt"))}')");
         Assert.Equal("text inside", Read(text).Value);
     }
 
@@ -111,14 +111,14 @@ public sealed class RunAccessTests : IDisposable
     {
         var access = new RunAccess([_root], allowNetwork: false, TimeSpan.FromSeconds(30));
         var file = Path.Combine(_outside, "b.xml");
-        var json = await ExecutionTools.Evaluate(T.Index, access, $"doc('{Uri(file)}')/r/string()");
+        var json = await T.Evaluate(T.Index, access, $"doc('{Uri(file)}')/r/string()");
         Assert.False(Read(json).Ok, json);
     }
 
     [Fact]
     public async Task InlineInput_Works_ByDefault()
     {
-        var json = await ExecutionTools.Evaluate(T.Index, T.Access, "/r/string()", inputXml: "<r>inline</r>");
+        var json = await T.Evaluate(T.Index, T.Access, "/r/string()", inputXml: "<r>inline</r>");
         Assert.Equal("inline", Read(json).Value);
     }
 
@@ -127,7 +127,7 @@ public sealed class RunAccessTests : IDisposable
     {
         var access = new RunAccess([], allowNetwork: false, TimeSpan.FromSeconds(1));
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var json = await ExecutionTools.Evaluate(T.Index, access,
+        var json = await T.Evaluate(T.Index, access,
             "count(for $i in 1 to 1000000000 return string($i))");
         sw.Stop();
         var (ok, _, code) = Read(json);
@@ -140,7 +140,7 @@ public sealed class RunAccessTests : IDisposable
     public async Task ClientCancellation_Propagates()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ExecutionTools.Evaluate(T.Index, T.Access,
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => T.Evaluate(T.Index, T.Access,
             "count(for $i in 1 to 1000000000 return string($i))", cancellationToken: cts.Token));
     }
 }
@@ -161,18 +161,18 @@ public class ExpiredHandleTests
     public async Task EvictedHandle_IsUnknownOrExpired_ThenCompileRestoresIt()
     {
         var query = "40 + 2 (: " + Guid.NewGuid().ToString("N") + " :)";
-        using var cd = JsonDocument.Parse(CompileTools.Compile(T.Access, query));
+        using var cd = JsonDocument.Parse(await CompileTools.Compile(T.Access, query));
         var handle = cd.RootElement.GetProperty("handle").GetString()!;
 
         // Fill the cache past its capacity: the oldest handle goes.
         for (var i = 0; i <= CompileTools.CacheCapacity; i++)
-            CompileTools.Compile(T.Access, $"{i} (: {Guid.NewGuid():N} :)");
+            await CompileTools.Compile(T.Access, $"{i} (: {Guid.NewGuid():N} :)");
 
         var expired = await CompileTools.Run(T.Index, T.Access, handle);
         Assert.True(expired.IsError);
 
         // Compiling again gives the same handle, and it runs.
-        using var again = JsonDocument.Parse(CompileTools.Compile(T.Access, query));
+        using var again = JsonDocument.Parse(await CompileTools.Compile(T.Access, query));
         Assert.Equal(handle, again.RootElement.GetProperty("handle").GetString());
         using var rd = JsonDocument.Parse(await T.Run(handle, null, null));
         Assert.Equal("42", rd.RootElement.GetProperty("value").GetString());
