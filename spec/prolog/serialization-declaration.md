@@ -1,7 +1,7 @@
 ---
 name: serialization-declaration
 category: prolog
-since: "3.1"
+since: "3.0"
 spec_url: https://www.w3.org/TR/xquery-31/#id-serialization
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: fn-filter
 category: function
-since: "3.1"
+since: "3.0"
 spec_url: https://www.w3.org/TR/xpath-functions-31/#func-filter
 ---
 

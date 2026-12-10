@@ -1,7 +1,7 @@
 ---
 name: fn-string-join
 category: function
-since: "3.1"
+since: "1.0"
 spec_url: https://www.w3.org/TR/xpath-functions-31/#func-string-join
 ---
 

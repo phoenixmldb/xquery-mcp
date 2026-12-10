@@ -1,7 +1,7 @@
 ---
 name: module-declaration
 category: prolog
-since: "3.1"
+since: "1.0"
 spec_url: https://www.w3.org/TR/xquery-31/#id-module-declaration
 ---
 
