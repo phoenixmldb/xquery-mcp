@@ -1,60 +1,61 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using ModelContextProtocol.Server;
 using XQueryMcpServer;
 
-// Resolve spec data: env var > CLI arg > filesystem fallback > embedded resources
-var specPath = Environment.GetEnvironmentVariable("XQUERY_SPEC_PATH");
-
-for (var i = 0; i < args.Length; i++)
+ServerOptions options;
+try
 {
-    if (args[i] is "--spec-path" && i + 1 < args.Length)
-        specPath = args[++i];
+    options = ServerOptions.Parse(args);
+}
+catch (ArgumentException ex)
+{
+    await Console.Error.WriteLineAsync($"[xquery-mcp] {ex.Message}");
+    return 2;
 }
 
+// The spec corpus: the embedded copy, unless --corpus (or XQUERY_SPEC_PATH) names a folder.
 SpecIndex index;
-if (specPath != null)
+if (options.CorpusPath != null)
 {
-    specPath = Path.GetFullPath(specPath);
-    index = SpecIndex.Load(specPath);
-    await Console.Error.WriteLineAsync(
-        $"[xquery-mcp] Loaded {index.All.Count} spec entries from {specPath}");
+    var corpus = Path.GetFullPath(options.CorpusPath);
+    index = SpecIndex.Load(corpus);
+    await Console.Error.WriteLineAsync($"[xquery-mcp] Loaded {index.All.Count} spec entries from {corpus}");
 }
 else
 {
-    // Two levels up from bin/Debug/net10.0/ = server/, three = xquery-spec-mcp/
-    var fsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
-    if (Directory.Exists(fsPath) &&
-        Directory.EnumerateFiles(fsPath, "*.md", SearchOption.AllDirectories)
-            .Any(f => !f.Contains("server", StringComparison.OrdinalIgnoreCase)))
-    {
-        index = SpecIndex.Load(fsPath);
-        await Console.Error.WriteLineAsync(
-            $"[xquery-mcp] Loaded {index.All.Count} spec entries from {fsPath}");
-    }
-    else
-    {
-        index = SpecIndex.LoadFromAssembly(typeof(SpecIndex).Assembly);
-        await Console.Error.WriteLineAsync(
-            $"[xquery-mcp] Loaded {index.All.Count} spec entries from embedded resources");
-    }
+    index = SpecIndex.LoadFromAssembly(typeof(SpecIndex).Assembly);
+    await Console.Error.WriteLineAsync($"[xquery-mcp] Loaded {index.All.Count} spec entries from embedded resources");
 }
 
-var builder = Host.CreateApplicationBuilder(args);
-builder.Logging.AddConsole(options =>
+var access = new RunAccess(options.AllowRoots, options.AllowNetwork, options.Timeout);
+await Console.Error.WriteLineAsync(
+    $"[xquery-mcp] Run tools: files {(access.AllowRoots.Count == 0 ? "refused" : "under " + string.Join(", ", access.AllowRoots))}; " +
+    $"network {(access.AllowNetwork ? "allowed" : "refused")}; timeout {access.Timeout.TotalSeconds:0}s");
+
+if (options.Http)
 {
-    // MCP uses stdio — log to stderr only
-    options.LogToStandardErrorThreshold = LogLevel.Trace;
+    if (!ServerOptions.IsLoopbackOnly(options.EffectiveUrls))
+    {
+        await Console.Error.WriteLineAsync(
+            $"[xquery-mcp] WARNING: {options.EffectiveUrls} is not a loopback address. Other hosts can reach this " +
+            "server, and it has no authentication.");
+    }
+
+    var app = McpSetup.BuildHttpApp(options, index, access);
+    await Console.Error.WriteLineAsync($"[xquery-mcp] Streamable HTTP on {options.EffectiveUrls}");
+    await app.RunAsync();
+    return 0;
+}
+
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [] });
+builder.Logging.AddConsole(o =>
+{
+    // MCP uses stdio: log to stderr only.
+    o.LogToStandardErrorThreshold = LogLevel.Trace;
 });
 
-builder.Services.AddSingleton(index);
-builder.Services
-    .AddMcpServer()
-    .WithStdioServerTransport()
-    .WithToolsFromAssembly()
-    .WithPromptsFromAssembly()
-    .WithResourcesFromAssembly();
+builder.Services.AddXQueryMcp(index, access).WithStdioServerTransport();
 
-var host = builder.Build();
-await host.RunAsync();
+await builder.Build().RunAsync();
+return 0;

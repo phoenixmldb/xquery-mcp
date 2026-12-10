@@ -73,7 +73,7 @@ public sealed class SpecIndex
         if (!Directory.Exists(fullPath))
             throw new DirectoryNotFoundException($"Spec directory not found: {fullPath}");
 
-        foreach (var file in Directory.EnumerateFiles(fullPath, "*.md", SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(fullPath, "*.md", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
             // Skip README files
             if (Path.GetFileName(file).Equals("README.md", StringComparison.OrdinalIgnoreCase))
@@ -122,7 +122,7 @@ public sealed class SpecIndex
             Category = category,
             Content = body,
             FilePath = filePath,
-            Since = properties.GetValueOrDefault("since"),
+            Since = XQueryVersions.Normalize(properties.GetValueOrDefault("since")),
             SpecUrl = properties.GetValueOrDefault("spec_url"),
         };
     }
@@ -131,18 +131,21 @@ public sealed class SpecIndex
     {
         _all.Add(entry);
 
-        // Index by name — use the raw name and common aliases
-        _byName[entry.Name] = entry;
+        // Index by name. An example can share a name with the entry it illustrates
+        // ("flwor", "try-catch"); the name then keeps meaning the reference entry.
+        AddName(entry.Name, entry);
 
-        // For functions, also index without prefix (e.g., "tokenize" for "fn-tokenize")
+        // A function is also reachable by its QName: "fn-tokenize" as "fn:tokenize", and as
+        // "tokenize" because fn is the default function namespace. Only fn functions get the bare
+        // name: "size" would otherwise mean whichever of map:size and array:size loaded last.
         if (entry.Category == "function" && entry.Name.Contains('-'))
         {
             var parts = entry.Name.Split('-', 2);
             if (parts.Length == 2)
             {
-                // "fn-tokenize" → also index as "fn:tokenize" and "tokenize"
-                _byName[$"{parts[0]}:{parts[1]}"] = entry;
-                _byName[parts[1]] = entry;
+                AddName($"{parts[0]}:{parts[1]}", entry);
+                if (parts[0] == "fn")
+                    AddName(parts[1], entry);
             }
         }
 
@@ -155,24 +158,60 @@ public sealed class SpecIndex
         list.Add(entry);
     }
 
-    /// <summary>
-    /// Look up a spec entry by exact name match.
-    /// </summary>
-    public SpecEntry? Lookup(string name)
+    private void AddName(string name, SpecEntry entry)
     {
-        // Try exact match first
+        if (_byName.TryGetValue(name, out var existing))
+        {
+            if (entry.Category == "example" && existing.Category != "example")
+                return;
+            // Two entries of the same kind with one name: keep the first in a stable order.
+            if ((entry.Category == "example") == (existing.Category == "example") &&
+                string.CompareOrdinal(existing.FilePath, entry.FilePath) <= 0)
+                return;
+        }
+        _byName[name] = entry;
+    }
+
+    /// <summary>
+    /// Look up a spec entry by name: exact (case-insensitive) first, then the QName form
+    /// ("fn:tokenize" for "fn-tokenize"). Returns null when neither matches.
+    /// </summary>
+    public SpecEntry? LookupExact(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
         if (_byName.TryGetValue(name, out var entry))
             return entry;
-
-        // Try normalized forms: "fn:tokenize" → "fn-tokenize"
-        var normalized = name.Replace(':', '-');
-        if (_byName.TryGetValue(normalized, out entry))
-            return entry;
-
-        // Try case-insensitive substring match on all entries
-        return _all.FirstOrDefault(e =>
-            e.Name.Contains(name, StringComparison.OrdinalIgnoreCase));
+        return _byName.TryGetValue(name.Replace(':', '-'), out entry) ? entry : null;
     }
+
+    /// <summary>
+    /// Look up a spec entry: an exact match (<see cref="LookupExact"/>) first; failing that, the
+    /// closest entry whose name contains <paramref name="name"/> (shortest name first, then
+    /// ordinal order), reported with <c>Fuzzy</c> = true. A fuzzy result can be the wrong entry,
+    /// so callers must say so.
+    /// </summary>
+    public (SpecEntry? Entry, bool Fuzzy) Find(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        var exact = LookupExact(name);
+        if (exact != null)
+            return (exact, false);
+        if (string.IsNullOrWhiteSpace(name))
+            return (null, false);
+
+        var dashed = name.Replace(':', '-');
+        var fuzzy = _all
+            .Where(e => e.Category != "example" &&
+                (e.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
+                 e.Name.Contains(dashed, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(e => e.Name.Length)
+            .ThenBy(e => e.Name, StringComparer.Ordinal)
+            .FirstOrDefault();
+        return (fuzzy, fuzzy != null);
+    }
+
+    /// <summary>Look up a spec entry, exact match first, then fuzzy. See <see cref="Find"/>.</summary>
+    public SpecEntry? Lookup(string name) => Find(name).Entry;
 
     /// <summary>
     /// Look up entries by category.
@@ -187,8 +226,9 @@ public sealed class SpecIndex
     /// <summary>
     /// Search all entries by keyword across name and content.
     /// </summary>
-    public IReadOnlyList<(SpecEntry Entry, string Excerpt)> Search(string query, int maxResults = 10)
+    public IReadOnlyList<(SpecEntry Entry, string Excerpt)> Search(string query, int maxResults = 10, string? version = null)
     {
+        ArgumentNullException.ThrowIfNull(query);
         var terms = query.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (terms.Length == 0)
             return [];
@@ -197,6 +237,8 @@ public sealed class SpecIndex
 
         foreach (var entry in _all)
         {
+            if (XQueryVersions.IsNewer(entry.Since, version))
+                continue;
             var nameLower = entry.Name.ToLowerInvariant();
             var contentLower = entry.Content.ToLowerInvariant();
             var fullText = nameLower + " " + contentLower;
@@ -225,6 +267,7 @@ public sealed class SpecIndex
 
         return results
             .OrderByDescending(r => r.Score)
+            .ThenBy(r => r.Entry.Name, StringComparer.Ordinal)
             .Take(maxResults)
             .Select(r => (r.Entry, r.Excerpt))
             .ToList();
@@ -237,7 +280,7 @@ public sealed class SpecIndex
     {
         var index = new SpecIndex();
 
-        foreach (var resourceName in assembly.GetManifestResourceNames())
+        foreach (var resourceName in assembly.GetManifestResourceNames().Order(StringComparer.Ordinal))
         {
             if (!resourceName.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
                 continue;
