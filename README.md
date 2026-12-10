@@ -69,17 +69,24 @@ statelessly (no `Mcp-Session-Id`); a client that starts with `initialize` gets a
 same URL.
 
 The HTTP server binds to loopback unless `--urls` names another address. It has no
-authentication, so it prints a warning when it is reachable from other hosts. It refuses a
-request whose `Host` header is not a loopback name or a host named in `--urls` (HTTP 400), and
-a request whose `Origin` header names any other host (HTTP 403). This prevents DNS rebinding.
+authentication, so it prints a warning when it is reachable from other hosts. Against DNS
+rebinding:
+
+- A request whose `Host` header is not a loopback name, a host named in `--urls`, or an
+  `--allowed-host` gets HTTP 400.
+- A request with no `Origin` header (a client that is not a browser) is accepted. A request with
+  an `Origin` must match the server exactly: the same scheme, an allowed host, and the port the
+  server listens on. Anything else, including a page served from another local port, gets
+  HTTP 403.
 
 | Option | Effect |
 |--------|--------|
 | `--http` | Serve Streamable HTTP instead of stdio. |
 | `--urls <url>[;<url>...]` | Where to listen (with `--http` only). Default `http://127.0.0.1:3001`. |
+| `--allowed-host <name>` | Also accept this host name in the `Host` and `Origin` headers (with `--http`). Repeatable. Use it when clients reach the server by a name that `--urls` does not give, for example behind a wildcard bind. |
 | `--allow-root <dir>` | Let the run tools read files and import modules from under `<dir>`. Repeatable. |
 | `--allow-network` | Let the run tools read and import over `http:` and `https:`. |
-| `--timeout <seconds>` | Stop a query that runs longer than this. Default 30. |
+| `--timeout <seconds>` | Stop a compile or a query that runs longer than this. Default 30; at most 2147483 (about 24.8 days). |
 | `--corpus <dir>` | Load the spec corpus from `<dir>` instead of the embedded copy. `--spec-path` and the `XQUERY_SPEC_PATH` variable do the same. |
 
 An option the server does not know is ignored, with one warning line on stderr
@@ -103,8 +110,18 @@ a symbolic link that points out of the folder is refused. `--allow-network` admi
 `https:`. No option admits writes. With either option on, `tools/list` reports the run tools as
 `openWorldHint: true`.
 
-A query that runs past `--timeout` is stopped with error `XMCP0004`. Cancellation from the client
-stops the query too.
+A compile or a query that runs past `--timeout` is stopped with error `XMCP0004`; for
+`xquery_evaluate` and `xpath_evaluate` the limit covers the compile and the run together.
+Cancellation from the client stops them too. The engine does not stop a module download that
+is in progress, so a timed-out compile can continue in the background until the download ends;
+at most one compile per processor runs at a time, so such compiles cannot accumulate.
+
+A serialization parameter document (`declare option output:parameter-document`) is a read like
+any other: the engine reads it under the same policy.
+
+Input that the server cannot use is a tool error (`isError: true`): `inputXml` that is not
+well-formed XML is error `XML` (with its line and column), and `variables` that is not a JSON
+object is error `XMCP0002`.
 
 ### XQuery version checks
 

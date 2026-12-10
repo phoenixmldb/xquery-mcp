@@ -6,13 +6,15 @@ Runs on the PhoenixmlDb.XQuery 3.3.0 engine.
 
 ### Transports
 - `--http` serves Streamable HTTP on `http://127.0.0.1:3001` (change it with `--urls`). Clients on the `2026-07-28` protocol are served without a session; clients that start with `initialize` get a session on the same URL. stdio stays the default.
-- Over HTTP, a request with a foreign `Host` header gets 400 and one with a foreign `Origin` header gets 403. A non-loopback `--urls` prints a warning, because the server has no authentication.
+- Over HTTP, a request with a foreign `Host` header gets 400. A request with an `Origin` header must match the server exactly (scheme, host and port); otherwise it gets 403. `--allowed-host <name>` adds a host name. A non-loopback `--urls` prints a warning, because the server has no authentication.
 - An unknown command-line option is ignored with one warning line on stderr. A bad value for a known option stops the server with exit code 2.
 
 ### File and network access
 - The run tools read no files and no network resources unless the server starts with `--allow-root <dir>` (repeatable; files under that folder only) or `--allow-network` (http and https). This covers `fn:doc`, `fn:doc-available`, `fn:unparsed-text`, `fn:collection`, `fn:json-doc`, module imports by location and schema location hints. Input given inline with `inputXml` still works.
 - A refused read keeps the engine's error code (for example `FODC0002`), and its message tells how to allow the read. A refusal without an engine code is `XMCP0007`.
-- A query that runs longer than `--timeout <seconds>` (default 30) stops with `XMCP0004`. A cancelled request stops its query.
+- A compile or a query that runs longer than `--timeout <seconds>` (default 30, at most 2147483) stops with `XMCP0004`. A cancelled request stops it too.
+- A serialization parameter document is read under the same access rules as any other file.
+- `inputXml` that is not well-formed XML is a tool error with code `XML`; `variables` that is not a JSON object is a tool error with code `XMCP0002`.
 - `xml_validate_schema` does not fetch included or imported schemas, or DTDs. Give the whole schema inline.
 
 ### XQuery versions
