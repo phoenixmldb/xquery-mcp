@@ -28,8 +28,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Linux runner choice. A pull request from a fork always runs on a GitHub-hosted runner
+  # (ubuntu-latest). All other events (push, tag, schedule, manual run, a call from another
+  # workflow, and a pull request from a branch in this repository) use the runner labels in the
+  # repository variable LINUX_RUNS_ON, as a JSON array. When LINUX_RUNS_ON is not set, every
+  # event uses ubuntu-latest. The form `fork-pr && 'ubuntu-latest' || fromJSON(...)` is safe:
+  # `a && b || c` gives c only when b is false, and 'ubuntu-latest' is a non-empty string, so it
+  # is true. Windows and macOS jobs stay on GitHub-hosted runners.
   follow:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,8 +60,8 @@ jobs:
         env:
           V: ${{ steps.sync.outputs.version }}
         run: |
-          dotnet build src/ -c Release
-          dotnet test tests/ -c Release
+          dotnet build src/ -c Release -p:EnableAppHostPackDownload=true
+          dotnet test tests/ -c Release -p:EnableAppHostPackDownload=true
           ./scripts/check-release-train.sh "$V"
 
       - name: Commit and tag
