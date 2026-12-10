@@ -88,6 +88,7 @@ internal static class QueryRunner
     internal const string NewerThanVersion = "XMCP0005";
     internal const string UnknownVersion = "XMCP0006";
     internal const string ServerBusy = "XMCP0008";
+    internal const string UnexpectedError = "XMCP0009";
     internal const string BusyMessage = "server busy: all compile slots are in use; try again";
 
     /// <summary>The code for input XML that does not parse (the same code xslt-mcp uses).</summary>
@@ -184,6 +185,10 @@ internal static class QueryRunner
         {
             return (TimeoutFailure(access, "compile"), null);
         }
+        catch (Exception ex) when (IsUnexpected(ex, cancellationToken))
+        {
+            return (Unexpected(ex).Json, null);
+        }
     }
 
     /// <summary>
@@ -231,7 +236,7 @@ internal static class QueryRunner
         }
         catch (XQueryRuntimeException ex)
         {
-            return (Fail(ex.ErrorCode, WithHint(ex, access)), null);
+            return (Fail(ErrorCodeOf(ex.ErrorCode, ex.ErrorNamespaceUri), WithHint(ex, access)), null);
         }
     }
 
@@ -385,17 +390,50 @@ internal static class QueryRunner
         }
         catch (XQueryRuntimeException ex)
         {
-            return Fail(ex.ErrorCode, WithHint(ex, access));
+            return Fail(ErrorCodeOf(ex.ErrorCode, ex.ErrorNamespaceUri), WithHint(ex, access));
         }
         catch (PhoenixmlDb.XQuery.Functions.XQueryException ex)
         {
-            return Fail(ex.ErrorCode, WithHint(ex, access));
+            return Fail(ErrorCodeOf(ex.ErrorCode, ex.ErrorNamespaceUri), WithHint(ex, access));
         }
         catch (ArgumentException ex) when (ex.ParamName == "variablesJson")
         {
             return new RunOutcome(Fail(BadVariables, ex.Message), IsError: true);
         }
+        catch (Exception ex) when (IsUnexpected(ex, cancellationToken))
+        {
+            return Unexpected(ex);
+        }
     }
+
+    /// <summary>
+    /// The error code as a result shows it: the bare local name for a standard error (the
+    /// <c>err</c> namespace, or none given by the engine), else the EQName <c>Q{uri}local</c>,
+    /// so fn:error with a code in a namespace of its own keeps that namespace.
+    /// </summary>
+    internal static string ErrorCodeOf(string? code, string? namespaceUri)
+    {
+        var local = string.IsNullOrEmpty(code) ? "FOER0000" : code;
+        var colon = local.IndexOf(':', StringComparison.Ordinal);
+        if (colon >= 0 && !local.StartsWith("Q{", StringComparison.Ordinal))
+            local = local[(colon + 1)..];
+        return namespaceUri is null || namespaceUri == ErrNamespace || local.StartsWith("Q{", StringComparison.Ordinal)
+            ? local
+            : $"Q{{{namespaceUri}}}{local}";
+    }
+
+    private const string ErrNamespace = "http://www.w3.org/2005/xqt-errors";
+
+    /// <summary>
+    /// Whether an exception is one the tools turn into XMCP0009. Only the client's cancellation
+    /// and OutOfMemoryException leave a tool.
+    /// </summary>
+    internal static bool IsUnexpected(Exception ex, CancellationToken client) =>
+        ex is not OutOfMemoryException && !(ex is OperationCanceledException && client.IsCancellationRequested);
+
+    /// <summary>The result for an unexpected exception: XMCP0009, a tool error.</summary>
+    internal static RunOutcome Unexpected(Exception ex) =>
+        new(Fail(UnexpectedError, $"Unexpected error ({ex.GetType().Name}): {ex.Message}"), IsError: true);
 
     /// <summary>
     /// The engine reports most refusals with its own code (FODC0002 for fn:doc, FOUT1170 for

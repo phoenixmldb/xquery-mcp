@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -59,6 +60,20 @@ public static class McpSetup
                     }
                     result.Tools = tools;
                     return Cacheable(result);
+                })
+                .AddCallToolFilter(next => async (request, cancellationToken) =>
+                {
+                    // Backstop for every tool: an unexpected exception is a tool result with
+                    // XMCP0009, not the SDK's generic message. Client cancellation,
+                    // OutOfMemoryException and the SDK's own protocol errors still leave.
+                    try
+                    {
+                        return await next(request, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not McpException && QueryRunner.IsUnexpected(ex, cancellationToken))
+                    {
+                        return QueryRunner.Unexpected(ex).ToToolResult();
+                    }
                 })
                 .AddListPromptsFilter(next => async (request, cancellationToken) =>
                 {

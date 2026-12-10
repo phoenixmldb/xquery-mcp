@@ -15,6 +15,8 @@ Runs on the PhoenixmlDb.XQuery 3.3.0 engine.
 - A compile or a query that runs longer than `--timeout <seconds>` (default 30, at most 2147483) stops with `XMCP0004`. A cancelled request stops it too.
 - When every compile slot is in use and a call cannot get one, it gets `XMCP0008` ("server busy: all compile slots are in use; try again") at once or at its timeout.
 - A serialization parameter document is read under the same access rules as any other file.
+- An unexpected failure inside the server is a result with code `XMCP0009`, not a generic message.
+- `fn:error` with a code in a namespace of its own reports the code as `Q{uri}local`; standard codes stay bare (`FOER0000`).
 - `inputXml` that is not well-formed XML is a tool error with code `XML`; `variables` that is not a JSON object is a tool error with code `XMCP0002`.
 - `xml_validate_schema` does not fetch included or imported schemas, or DTDs. Give the whole schema inline.
 

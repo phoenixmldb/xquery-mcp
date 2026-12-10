@@ -123,6 +123,14 @@ timeout.
 A serialization parameter document (`declare option output:parameter-document`) is a read like
 any other: the engine reads it under the same policy.
 
+A query error keeps its own code. For `fn:error` the code is the error QName: the bare name
+for a standard error (`FOER0000`, `XPTY0004`), else `Q{uri}local` (for example `Q{urn:x}e`), and
+the message is the description.
+
+An unexpected failure inside the server is error `XMCP0009`. It comes back as a result
+(`isError: true` where the tool returns a tool result, `ok: false` in the tools that return
+JSON text). Only a client's cancellation leaves a tool as a cancellation.
+
 Input that the server cannot use is a tool error (`isError: true`): `inputXml` that is not
 well-formed XML is error `XML` (with its line and column), and `variables` that is not a JSON
 object is error `XMCP0002`.
