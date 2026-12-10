@@ -17,6 +17,10 @@
 #
 # Mark a pin with "check-pins: train-locked" in the comment above it to opt in. Packages on
 # their own cadence are deliberately not locked.
+#
+# MCP-only patch releases. A tag vX.Y.Z is also valid when a locked pin is X.Y.W with W <= Z:
+# the server can ship a fix of its own (X.Y.Z) on the engine it already embeds (X.Y.W), on the
+# same engine minor. The pin may never be newer than the tag, and never on another minor.
 set -uo pipefail
 
 version="${1:-}"
@@ -37,6 +41,16 @@ locked_ids=$(awk '
   }
 ' "$props")
 
+# pin X.Y.W and release X.Y.Z (plain numbers) with W <= Z
+same_minor_not_newer() {
+  local pin="$1" rel="$2"
+  [[ "$pin" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local px="${BASH_REMATCH[1]}" py="${BASH_REMATCH[2]}" pz="${BASH_REMATCH[3]}"
+  [[ "$rel" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local rx="${BASH_REMATCH[1]}" ry="${BASH_REMATCH[2]}" rz="${BASH_REMATCH[3]}"
+  [ "$px" -eq "$rx" ] && [ "$py" -eq "$ry" ] && [ "$pz" -le "$rz" ]
+}
+
 fail=0 locked=0
 while read -r id ver; do
   if ! printf '%s\n' "$locked_ids" | grep -qx -- "$id"; then
@@ -46,6 +60,8 @@ while read -r id ver; do
   locked=$((locked+1))
   if [ "$ver" = "$version" ]; then
     echo "ok    $id $ver == train $version"
+  elif same_minor_not_newer "$ver" "$version"; then
+    echo "ok    $id $ver: MCP-only patch $version on engine $ver (same minor, engine patch not newer)"
   else
     echo "FAIL  $id is pinned $ver but this train is $version"
     echo "      Packing now ships a server whose engine is not the one this release tested."

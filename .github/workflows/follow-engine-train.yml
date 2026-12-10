@@ -2,9 +2,15 @@
 # engine. Lucas's rule (2026-10-01): the MCP servers ship with each engine release.
 #
 # When the train's last step (the xquery4 CLI) is on nuget.org and the engine pin is behind it:
-# bump the pin, build, test, check the release train, commit to main, tag v<train>, and dispatch
-# ci.yml on that tag. ci.yml then publishes the NuGet tool and the release binaries exactly as
-# for a hand-made tag. Nothing is pushed unless the build and tests pass on the new engine.
+# bump the pin, build, test, check the release train, commit to main, tag the release, and
+# dispatch ci.yml on that tag. ci.yml then publishes the NuGet tool and the release binaries
+# exactly as for a hand-made tag. Nothing is pushed unless the build and tests pass on the new
+# engine.
+#
+# The release tag is v<train>, unless that tag already exists because this server shipped an
+# MCP-only patch on the previous engine (for example MCP 3.3.1 on engine 3.3.0, then engine
+# 3.3.1). A tag is never reused: follow-engine-train.sh then picks the next free patch on the
+# same minor (v3.3.2), which check-release-train.sh accepts (engine X.Y.W under tag X.Y.Z, W <= Z).
 name: Follow engine train
 
 on:
@@ -31,7 +37,7 @@ jobs:
       - name: Move the pin to the latest completed train
         id: sync
         shell: bash -eo pipefail {0}   # a failed script must fail the step, not hide behind tee
-        run: ./scripts/follow-engine-train.sh PhoenixmlDb.XQuery | tee /tmp/follow.log; grep -E '^(version|changed)=' /tmp/follow.log >> "$GITHUB_OUTPUT"
+        run: ./scripts/follow-engine-train.sh PhoenixmlDb.XQuery | tee /tmp/follow.log; grep -E '^(version|engine|changed)=' /tmp/follow.log >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-dotnet@v4
         if: steps.sync.outputs.changed == 'true'
@@ -54,15 +60,21 @@ jobs:
         if: steps.sync.outputs.changed == 'true'
         env:
           V: ${{ steps.sync.outputs.version }}
+          E: ${{ steps.sync.outputs.engine }}
         run: |
+          # Never move or reuse a tag. The script picked a free one; refuse if that changed.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null 2>&1; then
+            echo "::error::v$V already exists on origin; not reusing it. Run this workflow again to pick the next free patch."
+            exit 1
+          fi
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "build: PhoenixmlDb.XQuery -> $V, released with engine train $V
+          git commit -am "build: PhoenixmlDb.XQuery -> $E, released as xquery-mcp $V with engine train $E
 
-          Automated by follow-engine-train.yml: the engine train $V finished (xquery4 $V is on
+          Automated by follow-engine-train.yml: the engine train $E finished (xquery4 $E is on
           nuget.org), and this server builds and passes its tests on it."
           git push origin HEAD:main
-          git tag -a "v$V" -m "xquery-mcp $V, engine train $V"
+          git tag -a "v$V" -m "xquery-mcp $V, engine train $E"
           git push origin "v$V"
 
       - name: Publish (dispatch ci.yml on the tag)
