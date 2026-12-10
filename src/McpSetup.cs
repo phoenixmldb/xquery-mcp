@@ -118,14 +118,16 @@ public static class McpSetup
     }
 
     /// <summary>
-    /// Refuses a request whose Origin header names a host the server does not answer to (MCP
-    /// Streamable HTTP: servers must validate Origin to prevent DNS rebinding). A request with
-    /// no Origin (a non-browser client) passes.
+    /// Refuses a request whose Origin is not this server (MCP Streamable HTTP: servers must
+    /// validate Origin to prevent DNS rebinding). A request with no Origin (a non-browser
+    /// client) passes. Otherwise the Origin must match exactly: the request's scheme, an allowed
+    /// host (loopback, <c>--urls</c>, <c>--allowed-host</c>), and the port the server listens on,
+    /// so a page served from another local port is refused.
     /// </summary>
     internal static Func<RequestDelegate, RequestDelegate> OriginCheck(IReadOnlyList<string> allowedHosts) => next => async context =>
     {
         var origin = context.Request.Headers.Origin.ToString();
-        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin, allowedHosts))
+        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin, allowedHosts, context.Request.Scheme, context.Connection.LocalPort))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             context.Response.ContentType = "application/json";
@@ -139,9 +141,11 @@ public static class McpSetup
         await next(context).ConfigureAwait(false);
     };
 
-    internal static bool IsAllowedOrigin(string origin, IReadOnlyList<string> allowedHosts)
+    internal static bool IsAllowedOrigin(string origin, IReadOnlyList<string> allowedHosts, string scheme, int port)
     {
         if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return false;
+        if (!string.Equals(uri.Scheme, scheme, StringComparison.OrdinalIgnoreCase) || uri.Port != port)
             return false;
         var host = uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.IdnHost.Trim('[', ']')}]" : uri.IdnHost;
         return allowedHosts.Any(h => h.Equals(host, StringComparison.OrdinalIgnoreCase));

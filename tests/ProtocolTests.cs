@@ -277,9 +277,23 @@ public sealed class HttpProtocolTests : IAsyncLifetime
     {
         using var http = new HttpClient();
         using var request = RawDiscover();
-        request.Headers.Add("Origin", "http://localhost:5173");
+        request.Headers.Add("Origin", $"http://localhost:{_endpoint.Port}");
         using var response = await http.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:5173")]      // a page on another local port
+    [InlineData("http://127.0.0.1:1")]
+    [InlineData("https://127.0.0.1:{port}")]   // another scheme
+    [InlineData("null")]
+    public async Task OtherLocalOrigin_IsRefused(string origin)
+    {
+        using var http = new HttpClient();
+        using var request = RawDiscover();
+        request.Headers.Add("Origin", origin.Replace("{port}", _endpoint.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal));
+        using var response = await http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     [Fact]
@@ -290,6 +304,58 @@ public sealed class HttpProtocolTests : IAsyncLifetime
         request.Headers.Host = "attacker.example";
         using var response = await http.SendAsync(request);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+}
+
+/// <summary>--allowed-host adds a name the server answers to, for Host and Origin.</summary>
+public sealed class AllowedHostTests : IAsyncLifetime
+{
+    private WebApplication? _app;
+    private Uri _endpoint = null!;
+
+    public async Task InitializeAsync()
+    {
+        var options = ServerOptions.Parse(["--http", "--urls", "http://127.0.0.1:0", "--allowed-host", "mcp.example"]);
+        _app = McpSetup.BuildHttpApp(options, T.Index, T.Access);
+        await _app.StartAsync();
+        _endpoint = new Uri(_app.Urls.First() + "/");
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (_app != null)
+            await _app.DisposeAsync();
+    }
+
+    private async Task<HttpStatusCode> Send(string host, string? origin)
+    {
+        const string body = """{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"raw","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}""";
+        using var http = new HttpClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, _endpoint) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        request.Headers.Add("MCP-Protocol-Version", Versions.July2026);
+        request.Headers.Add("Mcp-Method", "server/discover");
+        request.Headers.Host = $"{host}:{_endpoint.Port}";
+        if (origin != null)
+            request.Headers.Add("Origin", origin);
+        using var response = await http.SendAsync(request);
+        return response.StatusCode;
+    }
+
+    [Fact]
+    public async Task AllowedHost_IsAcceptedAsHostAndOrigin()
+    {
+        Assert.Equal(HttpStatusCode.OK, await Send("mcp.example", null));
+        Assert.Equal(HttpStatusCode.OK, await Send("mcp.example", $"http://mcp.example:{_endpoint.Port}"));
+    }
+
+    [Fact]
+    public async Task OtherHost_IsRefused()
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, await Send("other.example", null));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send("mcp.example", $"http://other.example:{_endpoint.Port}"));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send("mcp.example", "http://mcp.example:1"));
     }
 }
 
@@ -322,6 +388,21 @@ public class ServerOptionsTests
         var o = ServerOptions.Parse(["--some-old-flag", "--timeout", "5"]);
         Assert.Equal(TimeSpan.FromSeconds(5), o.Timeout);
         Assert.Equal(["unknown option --some-old-flag ignored"], o.Warnings);
+    }
+
+    [Theory]
+    [InlineData("10000000")]
+    [InlineData("2147484")]
+    public void TimeoutAboveLimit_IsError(string seconds) =>
+        Assert.Throws<ArgumentException>(() => ServerOptions.Parse(["--timeout", seconds]));
+
+    [Fact]
+    public async Task TimeoutAtLimit_IsAccepted_AndRuns()
+    {
+        var o = ServerOptions.Parse(["--timeout", "2147483"]);
+        var access = new RunAccess([], false, o.Timeout);
+        using var doc = System.Text.Json.JsonDocument.Parse(await T.Evaluate(T.Index, access, "1 + 1"));
+        Assert.Equal("2", doc.RootElement.GetProperty("value").GetString());
     }
 
     [Fact]

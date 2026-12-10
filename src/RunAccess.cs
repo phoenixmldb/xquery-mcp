@@ -24,6 +24,8 @@ public sealed class RunAccess
     public RunAccess(IReadOnlyList<string> allowRoots, bool allowNetwork, TimeSpan timeout)
     {
         ArgumentNullException.ThrowIfNull(allowRoots);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeout, TimeSpan.FromSeconds(ServerOptions.MaxTimeoutSeconds));
         AllowRoots = allowRoots.Select(r => ResourcePolicy.CanonicalPath(r)).ToArray();
         AllowNetwork = allowNetwork;
         Timeout = timeout;

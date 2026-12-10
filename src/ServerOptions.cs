@@ -14,6 +14,12 @@ public sealed class ServerOptions
     /// <summary>The run-tool timeout when <c>--timeout</c> is not given.</summary>
     public const int DefaultTimeoutSeconds = 30;
 
+    /// <summary>
+    /// The largest <c>--timeout</c>: int.MaxValue milliseconds (about 24.8 days), the most a
+    /// cancellation timer can wait. The same limit as xslt-mcp.
+    /// </summary>
+    public const int MaxTimeoutSeconds = int.MaxValue / 1000;
+
     public bool Http { get; private set; }
 
     /// <summary>The URLs given with <c>--urls</c> (semicolon-separated, as ASP.NET Core reads them), or null.</summary>
@@ -31,6 +37,7 @@ public sealed class ServerOptions
     public string? CorpusPath { get; private set; }
 
     private readonly List<string> _allowRoots = [];
+    private readonly List<string> _extraHosts = [];
     private readonly List<string> _warnings = [];
 
     /// <summary>One line per argument that was ignored, for stderr.</summary>
@@ -68,13 +75,19 @@ public sealed class ServerOptions
                         throw new ArgumentException($"--allow-root: folder not found: {root}");
                     o._allowRoots.Add(Path.GetFullPath(root));
                     break;
+                case "--allowed-host":
+                    var name = Value("--allowed-host").Trim();
+                    if (name.Length == 0 || name.Contains('/', StringComparison.Ordinal) || name.Contains("://", StringComparison.Ordinal))
+                        throw new ArgumentException($"--allowed-host needs a host name, such as mcp.example.com; got '{name}'.");
+                    o._extraHosts.Add(name);
+                    break;
                 case "--allow-network":
                     o.AllowNetwork = true;
                     break;
                 case "--timeout":
                     var t = Value("--timeout");
-                    if (!int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) || seconds < 1)
-                        throw new ArgumentException($"--timeout needs a whole number of seconds, 1 or more; got '{t}'.");
+                    if (!int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) || seconds < 1 || seconds > MaxTimeoutSeconds)
+                        throw new ArgumentException($"--timeout needs a whole number of seconds from 1 to {MaxTimeoutSeconds}; got '{t}'.");
                     o.Timeout = TimeSpan.FromSeconds(seconds);
                     break;
                 case "--corpus":
@@ -96,9 +109,9 @@ public sealed class ServerOptions
     }
 
     /// <summary>
-    /// The host names that the HTTP transport accepts in the Host header: the loopback names,
-    /// and every host that <c>--urls</c> names explicitly (a wildcard such as <c>*</c>, <c>+</c>
-    /// or <c>0.0.0.0</c> adds no name).
+    /// The host names that the HTTP transport accepts in the Host and Origin headers: the
+    /// loopback names, every host that <c>--urls</c> names explicitly (a wildcard such as
+    /// <c>*</c>, <c>+</c> or <c>0.0.0.0</c> adds no name), and every <c>--allowed-host</c>.
     /// </summary>
     public IReadOnlyList<string> AllowedHosts()
     {
@@ -108,6 +121,11 @@ public sealed class ServerOptions
             var host = HostOf(url);
             if (host is null or "*" or "+" or "0.0.0.0" or "[::]")
                 continue;
+            if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
+                hosts.Add(host);
+        }
+        foreach (var host in _extraHosts)
+        {
             if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
                 hosts.Add(host);
         }
