@@ -9,8 +9,9 @@
 #
 # The release tag is v<train>, unless that tag already exists because this server shipped an
 # MCP-only patch on the previous engine (for example MCP 3.3.1 on engine 3.3.0, then engine
-# 3.3.1). A tag is never reused: follow-engine-train.sh then picks the next free patch on the
-# same minor (v3.3.2), which check-release-train.sh accepts (engine X.Y.W under tag X.Y.Z, W <= Z).
+# 3.3.1). A tag is never reused: scripts/next-release-version.sh then takes the next patch above
+# the highest tag in the same minor (v3.3.2), which check-release-train.sh accepts (engine X.Y.W
+# under tag X.Y.Z, W <= Z).
 name: Follow engine train
 
 on:
@@ -64,7 +65,7 @@ jobs:
         run: |
           # Never move or reuse a tag. The script picked a free one; refuse if that changed.
           if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null 2>&1; then
-            echo "::error::v$V already exists on origin; not reusing it. Run this workflow again to pick the next free patch."
+            echo "::error::v$V already exists on origin; not reusing it. Run this workflow again to pick the next patch."
             exit 1
           fi
           git config user.name  "github-actions[bot]"
@@ -73,9 +74,9 @@ jobs:
 
           Automated by follow-engine-train.yml: the engine train $E finished (xquery4 $E is on
           nuget.org), and this server builds and passes its tests on it."
-          git push origin HEAD:main
           git tag -a "v$V" -m "xquery-mcp $V, engine train $E"
-          git push origin "v$V"
+          # One atomic push: main and the tag land together or not at all.
+          git push --atomic origin HEAD:main "refs/tags/v$V"
 
       - name: Publish (dispatch ci.yml on the tag)
         if: steps.sync.outputs.changed == 'true'

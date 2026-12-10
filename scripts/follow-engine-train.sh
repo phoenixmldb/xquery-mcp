@@ -15,9 +15,9 @@
 # The release version. Normally it is the train's version. This server can also ship MCP-only
 # patches on the engine it embeds (check-release-train.sh accepts tag X.Y.Z on engine X.Y.W,
 # W <= Z), so the train's tag can already exist here: MCP 3.3.1 on engine 3.3.0, then engine
-# 3.3.1 arrives. A tag is never reused or moved; the release takes the next free patch on the
-# same minor (3.3.2). Stopping instead would leave the new engine unreleased in this server until
-# someone acts, which is the drift this workflow exists to prevent.
+# 3.3.1 arrives. A tag is never reused or moved; next-release-version.sh then takes the next
+# patch above the highest tag in that minor (3.3.2). Stopping instead would leave the new engine
+# unreleased in this server until someone acts, which is the drift this workflow exists to prevent.
 #
 # Prints "version=<release>", "engine=<train>" and "changed=true|false" for $GITHUB_OUTPUT;
 # exits non-zero only on error.
@@ -48,14 +48,8 @@ if [ "$(printf '%s\n%s\n' "$pin" "$train" | sort -V | tail -1)" != "$train" ]; t
   echo "pin $pin is AHEAD of train $train; leaving it alone"; out false; exit 0
 fi
 
-tag_exists() { git rev-parse -q --verify "refs/tags/v$1" >/dev/null || git ls-remote --exit-code --tags origin "refs/tags/v$1" >/dev/null 2>&1; }
-if tag_exists "$release"; then
-  [[ "$train" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "follow-engine-train: train $train is not X.Y.Z" >&2; exit 2; }
-  major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
-  while tag_exists "$major.$minor.$patch"; do patch=$((patch + 1)); done
-  release="$major.$minor.$patch"
-  echo "v$train is already tagged here (an MCP-only patch); releasing engine $train as v$release"
-fi
+release="$("$(dirname "$0")/next-release-version.sh" "$train")"
+[ "$release" = "$train" ] || echo "a tag at or above v$train exists in this minor (an MCP-only patch); releasing engine $train as v$release"
 
 sed -i "s#Include=\"$engine\" Version=\"$pin\"#Include=\"$engine\" Version=\"$train\"#" "$props"
 grep -q "Include=\"$engine\" Version=\"$train\"" "$props" || { echo "follow-engine-train: pin edit failed" >&2; exit 2; }

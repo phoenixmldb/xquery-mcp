@@ -27,6 +27,11 @@ version="${1:-}"
 props="${2:-Directory.Packages.props}"
 [ -n "$version" ] || { echo "usage: check-release-train.sh <release-version> [props]"; exit 2; }
 version="${version#v}"
+# A version part with a leading zero (3.3.01) is not a version this train can tag: NuGet would
+# normalise it to 3.3.1, and the tag and the package would disagree.
+if [[ "$version" =~ (^|\.)0[0-9] ]]; then
+  echo "check-release-train: '$version' has a version part with a leading zero"; exit 2
+fi
 [ -f "$props" ] || { echo "check-release-train: no $props here"; exit 2; }
 
 # Which pins are train-locked. A marker locks the NEXT PhoenixmlDb PackageVersion line and
