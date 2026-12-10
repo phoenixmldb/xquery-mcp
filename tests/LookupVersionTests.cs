@@ -104,4 +104,19 @@ public class LookupVersionTests
         var text = LookupTools.LookupExpression(T.Index, "typesw");
         Assert.StartsWith("_Fuzzy match:", text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void UpdateFacilityEntries_AreNotFilteredByXQueryVersion()
+    {
+        var search = LookupTools.Search(T.Index, "insert", limit: 50, version: "1.0");
+        Assert.Contains("since XQuery Update Facility 1.0", search, StringComparison.Ordinal);
+
+        var lookup = LookupTools.LookupExpression(T.Index, "transform-copy", version: "1.0");
+        Assert.Contains("since: XQuery Update Facility 1.0", lookup, StringComparison.Ordinal);
+        Assert.DoesNotContain("not in XQuery", lookup, StringComparison.Ordinal);
+
+        using var doc = JsonDocument.Parse(LookupTools.CompareVersions(T.Index, "rename"));
+        Assert.Equal("xquf", doc.RootElement.GetProperty("spec").GetString());
+        Assert.Equal("1.0", doc.RootElement.GetProperty("since").GetString());
+    }
 }

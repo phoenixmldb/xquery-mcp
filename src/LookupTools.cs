@@ -43,7 +43,7 @@ public static class LookupTools
 
         var matches = entries
             .Where(e => e.Name.Contains(name.Replace(':', '-'), StringComparison.OrdinalIgnoreCase)
-                && !XQueryVersions.IsNewer(e.Since, version))
+                && !e.IsNewerThan(version))
             .Select(e => e.Name.Replace('-', ':'))
             .Order(StringComparer.Ordinal)
             .ToList();
@@ -98,7 +98,7 @@ public static class LookupTools
 
         foreach (var (entry, excerpt) in results)
         {
-            sb.AppendLine($"## {entry.Name} ({entry.Category}{(entry.Since is null ? "" : $", since {entry.Since}")})");
+            sb.AppendLine($"## {entry.Name} ({entry.Category}{(entry.Since is null ? "" : $", since {entry.SinceLabel}")})");
             if (entry.SpecUrl != null)
                 sb.AppendLine($"Spec: {entry.SpecUrl}");
             sb.AppendLine(excerpt);
@@ -217,6 +217,7 @@ public static class LookupTools
             ok = true,
             name = entry.Name,
             since = entry.Since,
+            spec = entry.Spec,
             specUrl = string.IsNullOrEmpty(entry.SpecUrl) ? null : entry.SpecUrl,
             category = string.IsNullOrEmpty(entry.Category) ? null : entry.Category,
             fuzzy = fuzzy ? true : (bool?)null,
@@ -240,7 +241,7 @@ public static class LookupTools
             return bad;
 
         var examples = index.LookupByCategory("example")
-            .Where(e => !XQueryVersions.IsNewer(e.Since, version))
+            .Where(e => !e.IsNewerThan(version))
             .Where(e => e.Name.Contains(topic, StringComparison.OrdinalIgnoreCase)
                      || (e.Content ?? "").Contains(topic, StringComparison.OrdinalIgnoreCase))
             .OrderBy(e => e.Name, StringComparer.Ordinal)
@@ -305,12 +306,12 @@ public static class LookupTools
             : $"Unknown XQuery version '{version}'. Use one of: {string.Join(", ", XQueryVersions.Known)}.";
 
     private static List<SpecEntry> Visible(IEnumerable<SpecEntry> entries, string? version) =>
-        entries.Where(e => !XQueryVersions.IsNewer(e.Since, version?.Trim())).ToList();
+        entries.Where(e => !e.IsNewerThan(version)).ToList();
 
     private static string QNameOf(SpecEntry entry) =>
         entry.Category == "function" ? entry.Name.Replace('-', ':') : entry.Name;
 
-    private static string SinceTag(SpecEntry entry) => entry.Since is null ? "" : $" (since {entry.Since})";
+    private static string SinceTag(SpecEntry entry) => entry.Since is null ? "" : $" (since {entry.SinceLabel})";
 
     internal static string FormatEntry(SpecEntry entry, string? version, string? fuzzyFor)
     {
@@ -321,7 +322,7 @@ public static class LookupTools
             sb.AppendLine();
         }
 
-        if (version != null && entry.Since != null && XQueryVersions.IsNewer(entry.Since, version.Trim()))
+        if (version != null && entry.Since != null && entry.IsNewerThan(version))
         {
             sb.AppendLine($"{QNameOf(entry)} is {XQueryVersions.NotIn(version.Trim(), entry.Since)}.");
             sb.AppendLine();
@@ -333,7 +334,7 @@ public static class LookupTools
 
         sb.AppendLine(entry.Content.Trim());
         sb.AppendLine();
-        sb.AppendLine($"since: {entry.Since ?? "unknown"}");
+        sb.AppendLine($"since: {entry.SinceLabel ?? "unknown"}");
 
         if (entry.SpecUrl != null)
             sb.AppendLine($"Spec: {entry.SpecUrl}");

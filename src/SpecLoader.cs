@@ -16,6 +16,25 @@ public sealed class SpecEntry
     public string? SpecUrl { get; init; }
 
     /// <summary>
+    /// The specification the entry belongs to when it is not XQuery itself: "xquf" for the
+    /// XQuery Update Facility. <see cref="Since"/> is then that specification's version, and the
+    /// XQuery version filter does not apply.
+    /// </summary>
+    public string? Spec { get; init; }
+
+    /// <summary>Whether the entry is newer than an XQuery version (never, for another specification).</summary>
+    public bool IsNewerThan(string? xqueryVersion) =>
+        Spec is null && XQueryVersions.IsNewer(Since, xqueryVersion?.Trim());
+
+    /// <summary>The version label: "3.1", or "XQuery Update Facility 1.0".</summary>
+    public string? SinceLabel => Since is null ? null : Spec switch
+    {
+        "xquf" => $"XQuery Update Facility {Since}",
+        null => Since,
+        _ => $"{Spec} {Since}",
+    };
+
+    /// <summary>
     /// Returns a one-line description extracted from the first paragraph after the heading.
     /// </summary>
     public string Summary
@@ -124,6 +143,7 @@ public sealed class SpecIndex
             FilePath = filePath,
             Since = XQueryVersions.Normalize(properties.GetValueOrDefault("since")),
             SpecUrl = properties.GetValueOrDefault("spec_url"),
+            Spec = properties.GetValueOrDefault("spec"),
         };
     }
 
@@ -237,7 +257,7 @@ public sealed class SpecIndex
 
         foreach (var entry in _all)
         {
-            if (XQueryVersions.IsNewer(entry.Since, version))
+            if (entry.IsNewerThan(version))
                 continue;
             var nameLower = entry.Name.ToLowerInvariant();
             var contentLower = entry.Content.ToLowerInvariant();
